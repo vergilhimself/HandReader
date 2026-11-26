@@ -52,12 +52,22 @@ class HandReaderApp(ctk.CTk):
         self.is_lmb = False
         self.is_rmb = False
 
+        # Состояние записи
+        self.last_save_time = 0  # Для ограничения частоты сохранения
+
+        # Привязка клавиш
+        self.bind('<space>', self._on_space_press)
+
         # Буфер для передачи кадров между потоками
         self.latest_frame: Optional[np.ndarray] = None
         self.frame_lock = threading.Lock()
 
         # 3. Построение графического интерфейса
         self._build_ui()
+        
+        # Инициализация списка жестов и dropdown
+        self._refresh_gestures_list()
+        self._update_gesture_dropdown()
 
         # 4. Запуск камеры в отдельном рабочем потоке
         self.cap = cv.VideoCapture(0)
@@ -68,6 +78,7 @@ class HandReaderApp(ctk.CTk):
         self.worker_thread.start()
 
         # 5. Цикл обновления UI (таймер Tkinter ~45 FPS)
+        self.focus_set()  # Фокус на окне для захвата клавиш
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._update_gui()
 
@@ -194,7 +205,126 @@ class HandReaderApp(ctk.CTk):
         )
         self.badge_rmb.pack(side="left")
 
-        # 3. Тонкая настройка манипулятора
+        # 3. СПИСОК ЖЕСТОВ
+        lbl_sec_gestures = ctk.CTkLabel(
+            self.right_frame,
+            text="СПИСОК ЖЕСТОВ",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color="gray"
+        )
+        lbl_sec_gestures.pack(anchor="w", pady=(5, 4))
+
+        self.gestures_card = ctk.CTkFrame(self.right_frame, corner_radius=10, fg_color="#2b2d30")
+        self.gestures_card.pack(fill="x", pady=(0, 15), padx=2)
+
+        # Выбор жеста для записи
+        self.lbl_select_gesture = ctk.CTkLabel(
+            self.gestures_card,
+            text="Выберите жест для записи:",
+            font=ctk.CTkFont(size=11),
+            text_color="gray"
+        )
+        self.lbl_select_gesture.pack(pady=(10, 3), padx=10, anchor="w")
+
+        self.gesture_var = ctk.StringVar(value="")
+        self.gesture_dropdown = ctk.CTkComboBox(
+            self.gestures_card,
+            width=280,
+            command=self._on_gesture_select,
+            state="readonly"
+        )
+        self.gesture_dropdown.pack(pady=(0, 5), padx=10)
+
+        # Поле ввода для нового жеста
+        self.lbl_new_gesture = ctk.CTkLabel(
+            self.gestures_card,
+            text="Добавить новый жест:",
+            font=ctk.CTkFont(size=11),
+            text_color="gray"
+        )
+        self.lbl_new_gesture.pack(pady=(5, 2), padx=10, anchor="w")
+
+        self.new_gesture_entry = ctk.CTkEntry(
+            self.gestures_card,
+            width=280,
+            height=32,
+            placeholder_text="Например: OK sign"
+        )
+        self.new_gesture_entry.pack(pady=(0, 5), padx=10)
+
+        self.btn_add_gesture = ctk.CTkButton(
+            self.gestures_card,
+            text="➕ Добавить жест",
+            width=280,
+            height=32,
+            fg_color="#8b5cf6",
+            hover_color="#7c3aed",
+            command=self._add_gesture
+        )
+        self.btn_add_gesture.pack(pady=(0, 5), padx=10)
+
+        self.lbl_gesture_status = ctk.CTkLabel(
+            self.gestures_card,
+            text="",
+            font=ctk.CTkFont(size=11),
+            text_color="gray"
+        )
+        self.lbl_gesture_status.pack(pady=(0, 5))
+
+        # Инструкция по записи
+        self.lbl_record_status = ctk.CTkLabel(
+            self.gestures_card,
+            text="Покажите левую руку и нажмите ПРОБЕЛ",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color="#9ca3af"
+        )
+        self.lbl_record_status.pack(pady=(0, 8))
+
+        # Список жестов (скроллируемый)
+        self.gestures_list_frame = ctk.CTkScrollableFrame(
+            self.gestures_card,
+            width=280,
+            height=250,
+            corner_radius=8
+        )
+        self.gestures_list_frame.pack(padx=10, pady=(0, 10), fill="x")
+
+        self.gesture_items = {}  # имя_жеста -> виджет
+        self._refresh_gestures_list()
+
+        # Кнопка обучения
+        self.btn_train = ctk.CTkButton(
+            self.gestures_card,
+            text="🧠 Обучить модель",
+            width=280,
+            height=36,
+            fg_color="#3b82f6",
+            hover_color="#2563eb",
+            command=self._train_model
+        )
+        self.btn_train.pack(pady=(0, 10), padx=10)
+
+        self.lbl_train_status = ctk.CTkLabel(
+            self.gestures_card,
+            text="",
+            font=ctk.CTkFont(size=11),
+            text_color="gray"
+        )
+        self.lbl_train_status.pack(pady=(0, 5))
+
+        # Кнопка сброса
+        self.btn_reset = ctk.CTkButton(
+            self.gestures_card,
+            text="🗑 Сбросить модель",
+            width=280,
+            height=36,
+            fg_color="#ef4444",
+            hover_color="#dc2626",
+            command=self._reset_model
+        )
+        self.btn_reset.pack(pady=(5, 10), padx=10)
+
+        # 4. ТОНКАЯ НАСТРОЙКА МЫШИ
         lbl_sec_tune = ctk.CTkLabel(
             self.right_frame,
             text="ТОНКАЯ НАСТРОЙКА МЫШИ",
@@ -281,12 +411,336 @@ class HandReaderApp(ctk.CTk):
         # Подсказка
         lbl_hint = ctk.CTkLabel(
             self.right_frame,
-            text="💡 Подсказка:\n• Указательный — прицел\n• Средний + Большой — ЛКМ\n• Безымянный + Большой — ПКМ",
+            text="💡 Левая рука — жесты (ПРОБЕЛ для записи)\n• Правая рука — управление мышью\n• Указательный — прицел\n• Средний + Большой — ЛКМ\n• Безымянный + Большой — ПКМ",
             font=ctk.CTkFont(size=12),
             text_color="gray",
             justify="left"
         )
         lbl_hint.pack(anchor="w", padx=4, pady=10)
+
+    # ================= УПРАВЛЕНИЕ ЖЕСТАМИ =================
+    def _on_space_press(self, event):
+        """Обработчик нажатия пробела для записи сэмпла."""
+        if not self.engine.keypoint_labels:
+            self.lbl_record_status.configure(text="Нет жестов!", text_color="#ef4444")
+            return
+        
+        gesture_name = self.gesture_var.get()
+        if not gesture_name:
+            gesture_name = self.engine.keypoint_labels[0]
+            self.gesture_var.set(gesture_name)
+        
+        # Ограничение частоты 3.3 FPS
+        now = time.time()
+        if now - self.last_save_time < 0.3:
+            return
+        self.last_save_time = now
+        
+        # Сохраняем сэмпл (только если рука обнаружена на кадре)
+        success, msg = self.engine.save_gesture_sample(gesture_name)
+        if success:
+            self._refresh_gestures_list()
+            stats = self.engine.get_dataset_stats()
+            count = stats.get(gesture_name, 0)
+            self.lbl_record_status.configure(
+                text=f"✅ {msg} (всего: {count})",
+                text_color="#10b981"
+            )
+            # Через 2 секунды возвращаем нейтральный текст
+            self.after(2000, lambda: self.lbl_record_status.configure(
+                text="Покажите левую руку и нажмите ПРОБЕЛ",
+                text_color="#9ca3af"
+            ))
+        else:
+            self.lbl_record_status.configure(text=f"❌ {msg}", text_color="#ef4444")
+
+    def _update_gesture_dropdown(self):
+        """Обновляет выпадающий список жестов."""
+        if self.engine.keypoint_labels:
+            self.gesture_dropdown.configure(values=self.engine.keypoint_labels)
+            if not self.gesture_var.get() and self.engine.keypoint_labels:
+                self.gesture_var.set(self.engine.keypoint_labels[0])
+
+    def _on_gesture_select(self, value):
+        """Обработчик выбора жеста из списка."""
+        self.gesture_var.set(value)
+
+    def _refresh_gestures_list(self):
+        """Обновляет список жестов с отображением количества сэмплов."""
+        # Очищаем старые элементы
+        for widget in self.gestures_list_frame.winfo_children():
+            widget.destroy()
+        self.gesture_items.clear()
+
+        if not self.engine.keypoint_labels:
+            lbl = ctk.CTkLabel(
+                self.gestures_list_frame,
+                text="Модель не загружена",
+                font=ctk.CTkFont(size=12),
+                text_color="gray"
+            )
+            lbl.pack(pady=20)
+            return
+
+        # Обновляем dropdown
+        self._update_gesture_dropdown()
+        
+        stats = self.engine.get_dataset_stats()
+        
+        for gesture_name in self.engine.keypoint_labels:
+            count = stats.get(gesture_name, 0)
+            
+            # Карточка жеста
+            gesture_frame = ctk.CTkFrame(
+                self.gestures_list_frame,
+                corner_radius=6,
+                fg_color="#374151"
+            )
+            gesture_frame.pack(fill="x", pady=2, padx=4)
+
+            # Название жеста и количество сэмплов
+            lbl_info = ctk.CTkLabel(
+                gesture_frame,
+                text=f"{gesture_name} — {count} сэмп.",
+                font=ctk.CTkFont(size=11),
+                anchor="w"
+            )
+            lbl_info.pack(side="left", padx=5, pady=4)
+
+            # Кнопки управления
+            btn_frame = ctk.CTkFrame(gesture_frame, fg_color="transparent")
+            btn_frame.pack(side="right", padx=5)
+
+            # Удалить 1 сэмпл
+            ctk.CTkButton(
+                btn_frame,
+                text="−1",
+                width=32,
+                height=24,
+                font=ctk.CTkFont(size=10, weight="bold"),
+                fg_color="#7c3aed",
+                hover_color="#6d28d9",
+                command=lambda g=gesture_name: self._delete_sample(g)
+            ).pack(side="left", padx=1)
+
+            # Удалить все сэмплы
+            ctk.CTkButton(
+                btn_frame,
+                text="🗑",
+                width=32,
+                height=24,
+                font=ctk.CTkFont(size=10, weight="bold"),
+                fg_color="#ef4444",
+                hover_color="#dc2626",
+                command=lambda g=gesture_name: self._delete_all_samples(g)
+            ).pack(side="left", padx=1)
+
+            # Удалить жест
+            ctk.CTkButton(
+                btn_frame,
+                text="✕",
+                width=32,
+                height=24,
+                font=ctk.CTkFont(size=10, weight="bold"),
+                fg_color="#dc2626",
+                hover_color="#b91c1c",
+                command=lambda g=gesture_name: self._delete_gesture(g)
+            ).pack(side="left", padx=1)
+
+            self.gesture_items[gesture_name] = {
+                "frame": gesture_frame,
+                "label": lbl_info
+            }
+
+    def _train_model(self):
+        """Запускает обучение модели."""
+        if not self.engine.keypoint_labels:
+            self.lbl_train_status.configure(text="Нет жестов для обучения!", text_color="#ef4444")
+            return
+        
+        stats = self.engine.get_dataset_stats()
+        total_samples = sum(stats.values())
+        
+        if total_samples < 50:
+            self.lbl_train_status.configure(
+                text=f"Слишком мало данных ({total_samples}). Нужно минимум 50.",
+                text_color="#ef4444"
+            )
+            return
+        
+        # Блокируем кнопку на время обучения
+        self.btn_train.configure(state="disabled", text="⏳ Обучение...")
+        self.lbl_train_status.configure(text="Обучение нейросети...", text_color="#3b82f6")
+        
+        # Запускаем обучение в отдельном потоке
+        def train_thread():
+            try:
+                result = self.engine.train_model(
+                    labels=self.engine.keypoint_labels,
+                    epochs=40,
+                    verbose=True
+                )
+                
+                # Возвращаемся в главный поток
+                self.after(0, lambda: self._on_train_complete(result))
+            except Exception as e:
+                self.after(0, lambda: self._on_train_complete({"error": str(e)}))
+        
+        threading.Thread(target=train_thread, daemon=True).start()
+
+    def _on_train_complete(self, result):
+        """Обработка завершения обучения."""
+        self.btn_train.configure(state="normal", text="🧠 Обучить модель")
+        
+        if "error" in result:
+            self.lbl_train_status.configure(text=f"Ошибка: {result['error']}", text_color="#ef4444")
+        else:
+            acc = result.get("accuracy", 0) * 100
+            self.lbl_train_status.configure(
+                text=f"Готово! Точность: {acc:.1f}% | Сэмплов: {result.get('samples', 0)}",
+                text_color="#10b981"
+            )
+            self._refresh_gestures_list()
+            self._update_gesture_dropdown()
+
+    def _add_gesture(self):
+        """Добавляет новый жест в список."""
+        gesture_name = self.new_gesture_entry.get().strip()
+        if not gesture_name:
+            self.lbl_gesture_status.configure(text="Введите имя жеста!", text_color="#ef4444")
+            return
+        
+        success, msg = self.engine.add_gesture_label(gesture_name)
+        if success:
+            self.new_gesture_entry.delete(0, "end")
+            self._refresh_gestures_list()
+            self._update_gesture_dropdown()
+            self.lbl_gesture_status.configure(text=msg, text_color="#10b981")
+            self.after(2000, lambda: self.lbl_gesture_status.configure(text="", text_color="gray"))
+        else:
+            self.lbl_gesture_status.configure(text=msg, text_color="#ef4444")
+
+    def _delete_sample(self, gesture_name: str):
+        """Удаляет один случайный сэмпл жеста."""
+        success, msg = self.engine.delete_sample(gesture_name)
+        if success:
+            self._refresh_gestures_list()
+            self._show_temp_status(msg, "#10b981")
+        else:
+            self._show_temp_status(msg, "#ef4444")
+
+    def _delete_all_samples(self, gesture_name: str):
+        """Удаляет все сэмплы жеста."""
+        success, msg = self.engine.delete_all_samples(gesture_name)
+        if success:
+            self._refresh_gestures_list()
+            self._show_temp_status(msg, "#10b981")
+        else:
+            self._show_temp_status(msg, "#ef4444")
+
+    def _delete_gesture(self, gesture_name: str):
+        """Удаляет жест из списка и все его сэмплы."""
+        # Диалог подтверждения
+        confirm = ctk.CTkToplevel(self)
+        confirm.title("Подтверждение")
+        confirm.geometry("400x200")
+        confirm.resizable(False, False)
+        
+        lbl = ctk.CTkLabel(
+            confirm,
+            text=f"Удалить жест '{gesture_name}'?\nВсе его сэмплы будут потеряны!",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            justify="center"
+        )
+        lbl.pack(pady=(20, 10))
+        
+        def confirm_delete():
+            success, msg = self.engine.delete_gesture(gesture_name)
+            if success:
+                self._refresh_gestures_list()
+                self._update_gesture_dropdown()
+                self._show_temp_status(msg, "#10b981")
+            else:
+                self._show_temp_status(msg, "#ef4444")
+            confirm.destroy()
+        
+        btn_frame = ctk.CTkFrame(confirm, fg_color="transparent")
+        btn_frame.pack(pady=(0, 20))
+        
+        ctk.CTkButton(
+            btn_frame,
+            text="Да, удалить",
+            width=140,
+            height=36,
+            fg_color="#ef4444",
+            hover_color="#dc2626",
+            command=confirm_delete
+        ).pack(side="left", padx=10)
+        
+        ctk.CTkButton(
+            btn_frame,
+            text="Отмена",
+            width=140,
+            height=36,
+            fg_color="#374151",
+            hover_color="#4b5563",
+            command=confirm_delete
+        ).pack(side="left", padx=10)
+
+    def _show_temp_status(self, msg: str, color: str):
+        """Показывает временное сообщение."""
+        self.lbl_gesture_status.configure(text=msg, text_color=color)
+        self.after(2000, lambda: self.lbl_gesture_status.configure(text="", text_color="gray"))
+
+    def _reset_model(self):
+        """Сбрасывает модель и очищает датасет."""
+        # Показываем диалог подтверждения
+        confirm = ctk.CTkToplevel(self)
+        confirm.title("Подтверждение")
+        confirm.geometry("400x200")
+        confirm.resizable(False, False)
+        
+        lbl = ctk.CTkLabel(
+            confirm,
+            text="Вы уверены?\nВсе сэмплы будут удалены!",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            justify="center"
+        )
+        lbl.pack(pady=(20, 10))
+        
+        def confirm_reset():
+            success, msg = self.engine.reset_model()
+            if success:
+                self._refresh_gestures_list()
+                self._update_gesture_dropdown()
+                self.lbl_train_status.configure(text=msg, text_color="#10b981")
+                self.after(3000, lambda: self.lbl_train_status.configure(text="", text_color="gray"))
+            else:
+                self.lbl_train_status.configure(text=msg, text_color="#ef4444")
+            confirm.destroy()
+        
+        btn_frame = ctk.CTkFrame(confirm, fg_color="transparent")
+        btn_frame.pack(pady=(0, 20))
+        
+        ctk.CTkButton(
+            btn_frame,
+            text="Да, сбросить",
+            width=140,
+            height=36,
+            fg_color="#ef4444",
+            hover_color="#dc2626",
+            command=confirm_reset
+        ).pack(side="left", padx=10)
+        
+        ctk.CTkButton(
+            btn_frame,
+            text="Отмена",
+            width=140,
+            height=36,
+            fg_color="#374151",
+            hover_color="#4b5563",
+            command=confirm_reset
+        ).pack(side="left", padx=10)
 
     # ================= СЛОТЫ / ОБРАБОТЧИКИ СОБЫТИЙ =================
     def _toggle_mouse_control(self):
@@ -357,20 +811,25 @@ class HandReaderApp(ctk.CTk):
                 box_color = (16, 185, 129) if self.mouse_enabled else (80, 80, 80)
                 cv.rectangle(annotated, (bx1, by1), (bx2, by2), box_color, 2)
 
-            # 3. Обновление контроллера мыши
-            if result.hands:
-                hand = result.hands[0]
+            # 3. Обновление контроллера мыши (только правая рука)
+            right_hand = None
+            for hand in result.hands:
+                if hand.handedness == "Right":
+                    right_hand = hand
+                    break
+
+            if right_hand:
                 if self.mouse_enabled:
-                    self.action_ctrl.update(hand, w, h)
+                    self.action_ctrl.update(right_hand, w, h)
 
                 # Телеметрия для UI
-                self.detected_gesture = hand.keypoint_label
-                self.confidence = hand.confidence
+                self.detected_gesture = right_hand.keypoint_label
+                self.confidence = right_hand.confidence
                 self.is_lmb = self.action_ctrl.is_left_pressed
                 self.is_rmb = self.action_ctrl.is_right_pressed
 
                 # Отрисовка прицела указательного пальца
-                idx_pt = hand.landmarks[8]
+                idx_pt = right_hand.landmarks[8]
                 cv.circle(annotated, idx_pt, 7, (255, 0, 255), -1)
                 cv.circle(annotated, idx_pt, 12, (255, 255, 255), 2)
             else:

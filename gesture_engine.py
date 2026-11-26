@@ -2,10 +2,12 @@ import csv
 import copy
 import time
 import itertools
-from collections import deque
+import shutil
+import threading
+from collections import deque, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional, Tuple, Dict
 
 import cv2 as cv
 import mediapipe as mp
@@ -80,6 +82,23 @@ class GestureEngine:
         self.history_interpreter = self._load_tflite_model(history_model_path) if history_model_path else None
         self.history_labels = self._load_labels(history_labels_path) if history_labels_path else []
 
+        # Датасет для записи новых жестов
+        self.dataset_path = "models/keypoint_dataset.csv"
+        self.sample_buffer: List[Tuple[int, List[float]]] = []  # (class_id, landmarks)
+        self.dataset_samples: Dict[str, int] = defaultdict(int)  # имя_жеста -> количество
+        self._load_dataset_stats()
+        
+        # Левая рука — для записи сэмплов жестов
+        self._landmarks_lock = threading.Lock()
+        self.last_left_hand_landmarks: Optional[List[Tuple[int, int]]] = None
+        self._is_left_hand_visible = False
+        self._current_gesture_id = -1
+        self._current_gesture_confidence = 0.0
+        
+        # Правая рука — для управления мышью
+        self.last_right_hand_landmarks: Optional[List[Tuple[int, int]]] = None
+        self._is_right_hand_visible = False
+
     def _load_tflite_model(self, model_path: str):
         if not tflite or not Path(model_path).exists():
             return None
@@ -93,6 +112,341 @@ class GestureEngine:
         with open(labels_path, encoding="utf-8-sig") as f:
             reader = csv.reader(f)
             return [row[0] for row in reader if row]
+
+    def _load_dataset_stats(self):
+        """Загружает статистику по сэмплам из CSV файла."""
+        if not Path(self.dataset_path).exists():
+            return
+        with open(self.dataset_path, "r", encoding="utf-8") as f:
+            reader = csv.reader(f)
+            for row in reader:
+                if row and row[0].isdigit():
+                    # Просто считаем общее количество
+                    self.dataset_samples["total"] += 1
+
+    def save_gesture_sample(self, gesture_name: str, min_confidence: float = 0.0) -> Tuple[bool, str]:
+        """
+        Сохраняет один сэмпл жеста по имени.
+        Использует ЛЕВУЮ руку для записи.
+        Возвращает (успех, сообщение).
+        """
+        with self._landmarks_lock:
+            landmarks = self.last_left_hand_landmarks
+            is_visible = self._is_left_hand_visible
+            current_confidence = self._current_gesture_confidence
+        
+        if not is_visible or landmarks is None:
+            return False, "Левая рука не обнаружена!"
+        
+        if min_confidence > 0 and current_confidence < min_confidence:
+            return False, f"Уверенность слишком низкая: {current_confidence:.2f}"
+        
+        labels = self.keypoint_labels if self.keypoint_labels else []
+        gesture_idx = -1
+        for idx, label in enumerate(labels):
+            if label == gesture_name:
+                gesture_idx = idx
+                break
+        
+        if gesture_idx < 0:
+            return False, f"Жест '{gesture_name}' не найден!"
+        
+        pre_processed = self._pre_process_landmarks(landmarks)
+        
+        with open(self.dataset_path, "a", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow([gesture_idx, *pre_processed])
+        
+        return True, f"Сохранено: {gesture_name}"
+
+    def get_dataset_stats(self) -> Dict[str, int]:
+        """Возвращает статистику по сэмплам для каждого жеста."""
+        stats = defaultdict(int)
+        if not Path(self.dataset_path).exists():
+            return dict(stats)
+        
+        with open(self.dataset_path, "r", encoding="utf-8") as f:
+            reader = csv.reader(f)
+            for row in reader:
+                if row and row[0].isdigit():
+                    idx = int(row[0])
+                    if self.keypoint_labels and 0 <= idx < len(self.keypoint_labels):
+                        stats[self.keypoint_labels[idx]] += 1
+                    else:
+                        stats[f"Class_{idx}"] += 1
+        return dict(stats)
+
+    def add_gesture_label(self, gesture_name: str) -> Tuple[bool, str]:
+        """
+        Добавляет новый жест в список меток.
+        Возвращает (успех, сообщение).
+        """
+        if not self.keypoint_labels:
+            return False, "Список жестов пуст!"
+        
+        if gesture_name in self.keypoint_labels:
+            return False, f"Жест '{gesture_name}' уже существует!"
+        
+        # Добавляем метку
+        self.keypoint_labels.append(gesture_name)
+        
+        # Сохраняем в CSV файл
+        with open("models/keypoint_classifier_label.csv", "w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            for label in self.keypoint_labels:
+                writer.writerow([label])
+        
+        return True, f"Жест '{gesture_name}' добавлен!"
+
+    def reset_model(self) -> Tuple[bool, str]:
+        """
+        Сбрасывает модель: удаляет датасет, обученную модель и дефолтные метки.
+        Возвращает (успех, сообщение).
+        """
+        # Удаляем файл датасета
+        if Path(self.dataset_path).exists():
+            Path(self.dataset_path).unlink()
+        
+        # Удаляем обученную модель
+        model_path = "models/keypoint_classifier.tflite"
+        if Path(model_path).exists():
+            Path(model_path).unlink()
+        
+        # Восстанавливаем дефолтные метки
+        default_labels = ["Open Palm", "Fist", "Peace", "Thumbs Up", "Pointing"]
+        self.keypoint_labels = default_labels.copy()
+        
+        with open("models/keypoint_classifier_label.csv", "w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            for label in default_labels:
+                writer.writerow([label])
+        
+        # Перезагружаем статистику
+        self.dataset_samples.clear()
+        self._load_dataset_stats()
+        
+        # Перезагружаем модель в память (будет None, так как файла нет)
+        self.keypoint_interpreter = self._load_tflite_model(model_path)
+        
+        return True, "Модель и датасет сброшены! Нужно обучить новую модель"
+
+    def delete_sample(self, gesture_name: str) -> Tuple[bool, str]:
+        """
+        Удаляет один случайный сэмпл жеста.
+        Возвращает (успех, сообщение).
+        """
+        if not Path(self.dataset_path).exists():
+            return False, "Датасет пуст!"
+        
+        # Ищем индекс жеста по имени
+        labels = self.keypoint_labels if self.keypoint_labels else []
+        gesture_idx = -1
+        for idx, label in enumerate(labels):
+            if label == gesture_name:
+                gesture_idx = idx
+                break
+        
+        if gesture_idx < 0:
+            return False, f"Жест '{gesture_name}' не найден!"
+        
+        # Загружаем датасет
+        raw_data = np.loadtxt(self.dataset_path, delimiter=",", dtype=np.float32)
+        if raw_data.ndim == 1:
+            raw_data = np.expand_dims(raw_data, axis=0)
+        
+        # Фильтруем сэмплы этого жеста
+        mask = raw_data[:, 0] != gesture_idx
+        if not np.any(mask):
+            return False, f"Нет сэмплов для удаления: {gesture_name}"
+        
+        # Удаляем один случайный сэмпл
+        kept_indices = np.where(mask)[0]
+        to_remove = np.random.choice(kept_indices)
+        mask[to_remove] = True  # Помечаем на удаление
+        
+        # Сохраняем обратно
+        new_data = raw_data[mask]
+        with open(self.dataset_path, "w", newline="", encoding="utf-8") as f:
+            for row in new_data:
+                writer = csv.writer(f)
+                writer.writerow(row)
+        
+        return True, f"Удалён 1 сэмпл: {gesture_name}"
+
+    def delete_all_samples(self, gesture_name: str) -> Tuple[bool, str]:
+        """
+        Удаляет все сэмплы жеста.
+        Возвращает (успех, сообщение).
+        """
+        if not Path(self.dataset_path).exists():
+            return False, "Датасет пуст!"
+        
+        # Ищем индекс жеста по имени
+        labels = self.keypoint_labels if self.keypoint_labels else []
+        gesture_idx = -1
+        for idx, label in enumerate(labels):
+            if label == gesture_name:
+                gesture_idx = idx
+                break
+        
+        if gesture_idx < 0:
+            return False, f"Жест '{gesture_name}' не найден!"
+        
+        # Загружаем датасет
+        raw_data = np.loadtxt(self.dataset_path, delimiter=",", dtype=np.float32)
+        if raw_data.ndim == 1:
+            raw_data = np.expand_dims(raw_data, axis=0)
+        
+        # Фильтруем: оставляем только сэмплы других жестов
+        mask = raw_data[:, 0] != gesture_idx
+        if not np.any(mask):
+            # Удаляем файл полностью
+            Path(self.dataset_path).unlink()
+            return True, f"Удалены все сэмплы: {gesture_name}"
+        
+        # Сохраняем обратно
+        new_data = raw_data[mask]
+        with open(self.dataset_path, "w", newline="", encoding="utf-8") as f:
+            for row in new_data:
+                writer = csv.writer(f)
+                writer.writerow(row)
+        
+        return True, f"Удалены все сэмплы: {gesture_name}"
+
+    def delete_gesture(self, gesture_name: str) -> Tuple[bool, str]:
+        """
+        Удаляет жест из списка и все его сэмплы.
+        Возвращает (успех, сообщение).
+        """
+        if not self.keypoint_labels:
+            return False, "Список жестов пуст!"
+        
+        if gesture_name not in self.keypoint_labels:
+            return False, f"Жест '{gesture_name}' не найден!"
+        
+        if len(self.keypoint_labels) <= 1:
+            return False, "Нельзя удалить последний жест!"
+        
+        # Удаляем сэмплы
+        self.delete_all_samples(gesture_name)
+        
+        # Удаляем из списка меток
+        idx = self.keypoint_labels.index(gesture_name)
+        self.keypoint_labels.remove(gesture_name)
+        
+        # Перенумеровываем метки (сдвигаем индексы)
+        if Path(self.dataset_path).exists():
+            raw_data = np.loadtxt(self.dataset_path, delimiter=",", dtype=np.float32)
+            if raw_data.ndim == 1:
+                raw_data = np.expand_dims(raw_data, axis=0)
+            # Уменьшаем индексы всех классов > удалённого
+            mask = raw_data[:, 0] > idx
+            raw_data[mask, 0] -= 1
+            with open(self.dataset_path, "w", newline="", encoding="utf-8") as f:
+                for row in raw_data:
+                    writer = csv.writer(f)
+                    writer.writerow(row)
+        
+        # Сохраняем обновлённый список меток
+        with open("models/keypoint_classifier_label.csv", "w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            for label in self.keypoint_labels:
+                writer.writerow([label])
+        
+        return True, f"Жест '{gesture_name}' удалён!"
+
+    def load_dataset(self) -> Optional[np.ndarray]:
+        """Загружает весь датасет из CSV."""
+        if not Path(self.dataset_path).exists():
+            return None
+        
+        raw_data = np.loadtxt(self.dataset_path, delimiter=",", dtype=np.float32)
+        if raw_data.ndim == 1:
+            raw_data = np.expand_dims(raw_data, axis=0)
+        return raw_data
+
+    def train_model(self, labels: List[str], epochs: int = 40, verbose: bool = True) -> Dict:
+        """
+        Обучает классификатор жестов на основе текущего датасета.
+        Возвращает словарь с метриками обучения.
+        """
+        try:
+            import tensorflow as tf
+        except ImportError:
+            return {"error": "TensorFlow не установлен"}
+        
+        # Загружаем датасет
+        raw_data = self.load_dataset()
+        if raw_data is None or len(raw_data) == 0:
+            return {"error": "Датасет пуст. Сначала соберите примеры жестов."}
+        
+        y = raw_data[:, 0].astype(int)
+        X = raw_data[:, 1:]
+        
+        num_classes = len(labels)
+        
+        if len(np.unique(y)) != num_classes:
+            return {"error": f"В датасете найдено {len(np.unique(y))} классов, ожидалось {num_classes}. Проверьте имена жестов."}
+        
+        # Разделение выборки
+        from sklearn.model_selection import train_test_split
+        X_train, X_test, y_train, y_test = train_test_split(
+            X, y, test_size=0.2, random_state=42, shuffle=True
+        )
+        
+        # Архитектура нейросети
+        model = tf.keras.models.Sequential([
+            tf.keras.layers.Input(shape=(42,)),
+            tf.keras.layers.Dense(64, activation="relu"),
+            tf.keras.layers.Dropout(0.2),
+            tf.keras.layers.Dense(32, activation="relu"),
+            tf.keras.layers.Dense(num_classes, activation="softmax")
+        ])
+        
+        model.compile(
+            optimizer="adam",
+            loss="sparse_categorical_crossentropy",
+            metrics=["accuracy"]
+        )
+        
+        # Обучение
+        history = model.fit(
+            X_train, y_train,
+            epochs=epochs,
+            batch_size=32,
+            validation_data=(X_test, y_test),
+            verbose=1 if verbose else 0
+        )
+        
+        test_loss, test_acc = model.evaluate(X_test, y_test, verbose=0)
+        
+        # Сохранение модели
+        model_save_path = "models/keypoint_classifier.tflite"
+        labels_save_path = "models/keypoint_classifier_label.csv"
+        
+        # Сохранение меток
+        with open(labels_save_path, "w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            for label in labels:
+                writer.writerow([label])
+        
+        # Экспорт в TFLite
+        converter = tf.lite.TFLiteConverter.from_keras_model(model)
+        tflite_model = converter.convert()
+        
+        with open(model_save_path, "wb") as f:
+            f.write(tflite_model)
+        
+        # Перезагрузка модели
+        self.keypoint_interpreter = self._load_tflite_model(model_save_path)
+        self.keypoint_labels = self._load_labels(labels_save_path)
+        
+        return {
+            "accuracy": float(test_acc),
+            "loss": float(test_loss),
+            "samples": len(X),
+            "model_path": model_save_path
+        }
 
     def _predict_tflite(self, interpreter, input_vector: list) -> Tuple[int, float, List[float]]:
         """Возвращает: ID лучшего класса, максимальную вероятность и список вероятностей всех классов"""
@@ -143,6 +497,11 @@ class GestureEngine:
     def process(self, frame: np.ndarray, draw_overlay: bool = True) -> FrameResult:
         debug_image = copy.deepcopy(frame)
         h, w = frame.shape[:2]
+
+        # Сбрасываем флаги видимости для каждого кадра
+        with self._landmarks_lock:
+            self._is_left_hand_visible = False
+            self._is_right_hand_visible = False
 
         if self.enable_clahe:
             lab = cv.cvtColor(frame, cv.COLOR_BGR2LAB)
@@ -195,6 +554,20 @@ class GestureEngine:
                     bounding_box=bbox,
                 )
                 detected_hands.append(hand_result)
+                
+                # Левая рука — для записи сэмплов жестов
+                if handedness == "Left":
+                    with self._landmarks_lock:
+                        self.last_left_hand_landmarks = landmarks
+                        self._is_left_hand_visible = True
+                        self._current_gesture_id = keypoint_id
+                        self._current_gesture_confidence = confidence
+                
+                # Правая рука — для управления мышью
+                if handedness == "Right":
+                    with self._landmarks_lock:
+                        self.last_right_hand_landmarks = landmarks
+                        self._is_right_hand_visible = True
 
                 if draw_overlay:
                     self._draw_overlay(debug_image, hand_result)

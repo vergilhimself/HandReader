@@ -4,10 +4,12 @@ import time
 import itertools
 import shutil
 import threading
+import json
 from collections import deque, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional, Tuple, Dict
+from enum import Enum
 
 import cv2 as cv
 import mediapipe as mp
@@ -22,6 +24,238 @@ except ImportError:
         from tensorflow import lite as tflite
     except ImportError:
         tflite = None
+
+
+# ================= ИСПОЛНИТЕЛЬ ДЕЙСТВИЙ =================
+class ActionExecutor:
+    """Исполняет действия, привязанные к жестам."""
+    
+    def __init__(self):
+        self._pyautogui = None
+        self._keyboard = None
+        self._mouse = None
+        self._drag_active = False
+        self._mouse_move_active = False
+        
+        try:
+            import pyautogui
+            self._pyautogui = pyautogui
+        except ImportError:
+            pass
+        
+        try:
+            import keyboard
+            self._keyboard = keyboard
+        except ImportError:
+            pass
+    
+    def _ensure_imports(self):
+        """Убеждается, что необходимые библиотеки импортированы."""
+        if self._pyautogui is None:
+            try:
+                import pyautogui
+                self._pyautogui = pyautogui
+            except ImportError:
+                return False
+        
+        if self._keyboard is None:
+            try:
+                import keyboard
+                self._keyboard = keyboard
+            except ImportError:
+                return False
+        
+        return True
+    
+    def left_click(self):
+        """Левый клик мыши."""
+        if self._pyautogui:
+            self._pyautogui.click()
+    
+    def right_click(self):
+        """Правый клик мыши."""
+        if self._pyautogui:
+            self._pyautogui.rightClick()
+    
+    def double_click(self):
+        """Двойной клик."""
+        if self._pyautogui:
+            self._pyautogui.doubleClick()
+    
+    def start_drag(self):
+        """Начало перетаскивания."""
+        if self._pyautogui:
+            self._pyautogui.mouseDown()
+            self._drag_active = True
+    
+    def stop_drag(self):
+        """Конец перетаскивания."""
+        if self._pyautogui and self._drag_active:
+            self._pyautogui.mouseUp()
+            self._drag_active = False
+    
+    def scroll_up(self, amount=3):
+        """Прокрутка вверх."""
+        if self._pyautogui:
+            self._pyautogui.scroll(amount)
+    
+    def scroll_down(self, amount=3):
+        """Прокрутка вниз."""
+        if self._pyautogui:
+            self._pyautogui.scroll(-amount)
+    
+    def press_key(self, key: str):
+        """Нажатие клавиши."""
+        if self._keyboard:
+            self._keyboard.press(key)
+            import time
+            time.sleep(0.1)
+            self._keyboard.release(key)
+        elif self._pyautogui:
+            self._pyautogui.press(key)
+    
+    def enable_mouse_move(self):
+        """Включает управление мышью через жест."""
+        self._mouse_move_active = True
+    
+    def disable_mouse_move(self):
+        """Выключает управление мышью через жест."""
+        self._mouse_move_active = False
+    
+    def is_mouse_move_active(self) -> bool:
+        """Проверяет, активно ли управление мышью."""
+        return self._mouse_move_active
+    
+    def is_drag_active(self) -> bool:
+        """Проверяет, активно ли перетаскивание."""
+        return self._drag_active
+    
+    def home(self):
+        """Home — в начало строки/документа."""
+        self._press_combo(['home'])
+    
+    def end(self):
+        """End — в конец строки/документа."""
+        self._press_combo(['end'])
+    
+    def ctrl_z(self):
+        """Ctrl+Z — Отменить."""
+        self._press_combo(['ctrl', 'z'])
+    
+    def ctrl_c(self):
+        """Ctrl+C — Копировать."""
+        self._press_combo(['ctrl', 'c'])
+    
+    def ctrl_v(self):
+        """Ctrl+V — Вставить."""
+        self._press_combo(['ctrl', 'v'])
+    
+    def alt_tab(self):
+        """Alt+Tab — Переключение окон."""
+        self._press_combo(['alt', 'tab'])
+    
+    def win_d(self):
+        """Win+D — Показать рабочий стол."""
+        self._press_combo(['win', 'd'])
+    
+    def print_screen(self):
+        """Print Screen — Скриншот."""
+        if self._pyautogui:
+            self._pyautogui.press('printscreen')
+    
+    def key_up(self):
+        """Стрелка вверх."""
+        self._press_key('up')
+    
+    def key_down(self):
+        """Стрелка вниз."""
+        self._press_key('down')
+    
+    def key_left(self):
+        """Стрелка влево."""
+        self._press_key('left')
+    
+    def key_right(self):
+        """Стрелка вправо."""
+        self._press_key('right')
+    
+    def _press_key(self, key: str):
+        """Нажимает одну клавишу."""
+        if self._keyboard:
+            self._keyboard.press(key)
+            import time
+            time.sleep(0.1)
+            self._keyboard.release(key)
+        elif self._pyautogui:
+            self._pyautogui.press(key)
+    
+    def _press_combo(self, keys: list):
+        """Нажимает комбинацию клавиш."""
+        if self._keyboard:
+            self._keyboard.press(keys[0])
+            for key in keys[1:]:
+                self._keyboard.press(key)
+            for key in reversed(keys):
+                self._keyboard.release(key)
+        elif self._pyautogui:
+            self._pyautogui.hotkey(*keys)
+
+
+# ================= ТИПЫ ДЕЙСТВИЙ =================
+class ActionType(Enum):
+    """Типы действий, которые можно привязать к жесту."""
+    LEFT_CLICK = "left_click"
+    RIGHT_CLICK = "right_click"
+    DOUBLE_CLICK = "double_click"
+    DRAG = "drag"
+    SCROLL_UP = "scroll_up"
+    SCROLL_DOWN = "scroll_down"
+    KEY_UP = "key_up"
+    KEY_DOWN = "key_down"
+    KEY_LEFT = "key_left"
+    KEY_RIGHT = "key_right"
+    MOUSE_MOVE = "mouse_move"
+    HOME = "home"
+    END = "end"
+    CTRL_Z = "ctrl_z"
+    CTRL_C = "ctrl_c"
+    CTRL_V = "ctrl_v"
+    ALT_TAB = "alt_tab"
+    WIN_D = "win_d"
+    PRINT_SCREEN = "print_screen"
+
+
+# Список всех действий для отображения в UI
+ACTION_LIST = [a.value for a in ActionType]
+ACTION_DESCRIPTIONS = {
+    "left_click": "Левый клик мыши",
+    "right_click": "Правый клик мыши",
+    "double_click": "Двойной клик",
+    "drag": "Перетаскивание (удерживать жест)",
+    "scroll_up": "Прокрутка вверх",
+    "scroll_down": "Прокрутка вниз",
+    "key_up": "Стрелка вверх (↑)",
+    "key_down": "Стрелка вниз (↓)",
+    "key_left": "Стрелка влево (←)",
+    "key_right": "Стрелка вправо (→)",
+    "mouse_move": "Движение мыши жестом",
+    "home": "Home (в начало строки/документа)",
+    "end": "End (в конец строки/документа)",
+    "ctrl_z": "Ctrl+Z (Отменить)",
+    "ctrl_c": "Ctrl+C (Копировать)",
+    "ctrl_v": "Ctrl+V (Вставить)",
+    "alt_tab": "Alt+Tab (Переключение окон)",
+    "win_d": "Win+D (Показать рабочий стол)",
+    "print_screen": "Print Screen (Скриншот)",
+}
+
+
+@dataclass
+class ActionConfig:
+    """Конфигурация действия для жеста."""
+    action_type: ActionType
+    scroll_amount: int = 3  # Для скролла
+    is_active: bool = False  # Активно ли действие сейчас
 
 
 @dataclass
@@ -87,6 +321,12 @@ class GestureEngine:
         self.sample_buffer: List[Tuple[int, List[float]]] = []  # (class_id, landmarks)
         self.dataset_samples: Dict[str, int] = defaultdict(int)  # имя_жеста -> количество
         self._load_dataset_stats()
+        
+        # Привязка жестов к действиям
+        self.action_config_path = "models/gesture_actions.json"
+        self.gesture_actions: Dict[str, ActionConfig] = {}  # жест -> действие
+        self._load_actions()
+        self._last_action_time: Dict[str, float] = {}  # debounce
         
         # Левая рука — для записи сэмплов жестов
         self._landmarks_lock = threading.Lock()
@@ -355,6 +595,77 @@ class GestureEngine:
         
         return True, f"Жест '{gesture_name}' удалён!"
 
+    # ================= ПРИВЯЗКА ЖЕСТОВ К ДЕЙСТВИЯМ =================
+    def _load_actions(self):
+        """Загружает привязки жестов к действиям из JSON файла."""
+        if not Path(self.action_config_path).exists():
+            return
+        
+        try:
+            with open(self.action_config_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            
+            for gesture_name, action_data in data.items():
+                action_type = ActionType(action_data.get("action_type", "left_click"))
+                scroll_amount = action_data.get("scroll_amount", 3)
+                
+                self.gesture_actions[gesture_name] = ActionConfig(
+                    action_type=action_type,
+                    scroll_amount=scroll_amount
+                )
+        except (json.JSONDecodeError, KeyError):
+            pass
+
+    def _save_actions(self):
+        """Сохраняет привязки жестов к действиям в JSON файл."""
+        data = {}
+        for gesture_name, config in self.gesture_actions.items():
+            data[gesture_name] = {
+                "action_type": config.action_type.value,
+                "scroll_amount": config.scroll_amount
+            }
+        
+        with open(self.action_config_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+
+    def set_gesture_action(
+        self,
+        gesture_name: str,
+        action_type: ActionType,
+        scroll_amount: int = 3
+    ) -> Tuple[bool, str]:
+        """
+        Устанавливает действие для жеста.
+        Возвращает (успех, сообщение).
+        """
+        if gesture_name not in self.keypoint_labels:
+            return False, f"Жест '{gesture_name}' не найден!"
+        
+        self.gesture_actions[gesture_name] = ActionConfig(
+            action_type=action_type,
+            scroll_amount=scroll_amount
+        )
+        
+        self._save_actions()
+        return True, f"Действие '{action_type.value}' назначено на '{gesture_name}'"
+
+    def get_gesture_action(self, gesture_name: str) -> Optional[ActionConfig]:
+        """Возвращает конфигурацию действия для жеста."""
+        return self.gesture_actions.get(gesture_name)
+
+    def clear_gesture_action(self, gesture_name: str) -> Tuple[bool, str]:
+        """Убирает действие с жеста."""
+        if gesture_name not in self.gesture_actions:
+            return False, f"У жеста '{gesture_name}' нет действия"
+        
+        del self.gesture_actions[gesture_name]
+        self._save_actions()
+        return True, f"Действие убрано с жеста '{gesture_name}'"
+
+    def get_active_actions(self) -> Dict[str, ActionConfig]:
+        """Возвращает словарь активных привязок."""
+        return self.gesture_actions.copy()
+
     def load_dataset(self) -> Optional[np.ndarray]:
         """Загружает весь датасет из CSV."""
         if not Path(self.dataset_path).exists():
@@ -574,6 +885,133 @@ class GestureEngine:
                     # Отрисовка панели вероятностей как в Teachable Machine
                     self._draw_probability_bars(debug_image, hand_result)
         return FrameResult(annotated_image=debug_image, hands=detected_hands)
+
+    def execute_gesture_actions(
+        self,
+        left_hand_label: str,
+        left_hand_confidence: float,
+        right_hand_label: str,
+        right_hand_confidence: float,
+        action_executor: 'ActionExecutor'
+    ) -> Dict[str, bool]:
+        """
+        Выполняет действия для распознанных жестов.
+        Возвращает словарь {жест: выполнено_ли_действие}.
+        """
+        results = {}
+        min_confidence = 0.5
+        
+        # Проверяем левую руку (для жестов с действиями)
+        if left_hand_label in self.gesture_actions and left_hand_confidence >= min_confidence:
+            gesture = left_hand_label
+            config = self.gesture_actions[gesture]
+            
+            now = time.time()
+            # Debounce: не чаще 1 раза в 0.5 секунды для одиночных действий
+            if config.action_type not in (ActionType.DRAG, ActionType.MOUSE_MOVE):
+                last_time = self._last_action_time.get(gesture, 0)
+                if now - last_time < 0.5:
+                    results[gesture] = False
+                    return results
+                self._last_action_time[gesture] = now
+            
+            executed = self._execute_action(config, gesture, action_executor)
+            results[gesture] = executed
+        else:
+            # Сбрасываем debounce когда жест не распознан
+            if left_hand_label in self._last_action_time:
+                del self._last_action_time[left_hand_label]
+            results[left_hand_label] = False
+        
+        return results
+
+    def _execute_action(
+        self,
+        config: ActionConfig,
+        gesture_name: str,
+        executor: 'ActionExecutor'
+    ) -> bool:
+        """Выполняет одно действие."""
+        try:
+            if config.action_type == ActionType.LEFT_CLICK:
+                executor.left_click()
+                return True
+            
+            elif config.action_type == ActionType.RIGHT_CLICK:
+                executor.right_click()
+                return True
+            
+            elif config.action_type == ActionType.DOUBLE_CLICK:
+                executor.double_click()
+                return True
+            
+            elif config.action_type == ActionType.DRAG:
+                executor.start_drag()
+                return True
+            
+            elif config.action_type == ActionType.SCROLL_UP:
+                executor.scroll_up(config.scroll_amount)
+                return True
+            
+            elif config.action_type == ActionType.SCROLL_DOWN:
+                executor.scroll_down(config.scroll_amount)
+                return True
+            
+            elif config.action_type == ActionType.KEY_UP:
+                executor.key_up()
+                return True
+            
+            elif config.action_type == ActionType.KEY_DOWN:
+                executor.key_down()
+                return True
+            
+            elif config.action_type == ActionType.KEY_LEFT:
+                executor.key_left()
+                return True
+            
+            elif config.action_type == ActionType.KEY_RIGHT:
+                executor.key_right()
+                return True
+            
+            elif config.action_type == ActionType.MOUSE_MOVE:
+                executor.enable_mouse_move()
+                return True
+            
+            elif config.action_type == ActionType.HOME:
+                executor.home()
+                return True
+            
+            elif config.action_type == ActionType.END:
+                executor.end()
+                return True
+            
+            elif config.action_type == ActionType.CTRL_Z:
+                executor.ctrl_z()
+                return True
+            
+            elif config.action_type == ActionType.CTRL_C:
+                executor.ctrl_c()
+                return True
+            
+            elif config.action_type == ActionType.CTRL_V:
+                executor.ctrl_v()
+                return True
+            
+            elif config.action_type == ActionType.ALT_TAB:
+                executor.alt_tab()
+                return True
+            
+            elif config.action_type == ActionType.WIN_D:
+                executor.win_d()
+                return True
+            
+            elif config.action_type == ActionType.PRINT_SCREEN:
+                executor.print_screen()
+                return True
+            
+            return False
+        except Exception:
+            return False
 
     def _draw_probability_bars(self, image: np.ndarray, hand: HandDetectionResult):
         """Отрисовка блока с полосами вероятностей для каждого класса"""

@@ -1,13 +1,14 @@
 import math
+import re
 import threading
 import time
-from typing import Optional
+from typing import Optional, Dict
 import cv2 as cv
 import numpy as np
 from PIL import Image
 import customtkinter as ctk
 
-from gesture_engine import GestureEngine
+from gesture_engine import GestureEngine, ACTION_LIST, ActionType, ActionExecutor
 from action_controller import ActionController
 
 # Настройки оформления CustomTkinter
@@ -36,6 +37,7 @@ class HandReaderApp(ctk.CTk):
             beta=0.65,
             deadzone=0.0022
         )
+        self.action_executor = ActionExecutor()
 
         # 2. Флаги и переменные состояния
         self.is_running = True
@@ -51,9 +53,15 @@ class HandReaderApp(ctk.CTk):
         self.confidence = 0.0
         self.is_lmb = False
         self.is_rmb = False
+        self.active_actions = {}  # {жест: выполнено_ли_действие}
 
         # Состояние записи
         self.last_save_time = 0  # Для ограничения частоты сохранения
+        
+        # Кэш статистики для оптимизации
+        self._stats_cache = {}
+        self._stats_cache_time = 0
+        self._stats_cache_duration = 0.5  # Обновлять статистику не чаще 2 раз/сек
 
         # Привязка клавиш
         self.bind('<space>', self._on_space_press)
@@ -68,6 +76,7 @@ class HandReaderApp(ctk.CTk):
         # Инициализация списка жестов и dropdown
         self._refresh_gestures_list()
         self._update_gesture_dropdown()
+        self._update_action_gesture_dropdown()
 
         # 4. Запуск камеры в отдельном рабочем потоке
         self.cap = cv.VideoCapture(0)
@@ -292,6 +301,84 @@ class HandReaderApp(ctk.CTk):
         self.gesture_items = {}  # имя_жеста -> виджет
         self._refresh_gestures_list()
 
+        # ================= ПРИВЯЗКА ЖЕСТОВ К ДЕЙСТВИЯМ =================
+        lbl_sec_actions = ctk.CTkLabel(
+            self.gestures_card,
+            text="ПРИВЯЗКА К ДЕЙСТВИЯМ",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color="gray"
+        )
+        lbl_sec_actions.pack(pady=(15, 4), padx=2)
+
+        self.actions_card = ctk.CTkFrame(self.gestures_card, corner_radius=10, fg_color="#2b2d30")
+        self.actions_card.pack(fill="x", pady=(0, 15), padx=2)
+
+        self.lbl_action_gesture = ctk.CTkLabel(
+            self.actions_card,
+            text="Выберите жест:",
+            font=ctk.CTkFont(size=11),
+            text_color="gray"
+        )
+        self.lbl_action_gesture.pack(pady=(10, 3), padx=10, anchor="w")
+
+        self.action_gesture_var = ctk.StringVar(value="")
+        self.action_gesture_dropdown = ctk.CTkComboBox(
+            self.actions_card,
+            width=260,
+            command=self._on_action_gesture_select,
+            state="readonly"
+        )
+        self.action_gesture_dropdown.pack(pady=(0, 5), padx=10)
+
+        self.lbl_action_type = ctk.CTkLabel(
+            self.actions_card,
+            text="Действие:",
+            font=ctk.CTkFont(size=11),
+            text_color="gray"
+        )
+        self.lbl_action_type.pack(pady=(5, 3), padx=10, anchor="w")
+
+        self.action_type_var = ctk.StringVar(value="")
+        self.action_type_dropdown = ctk.CTkComboBox(
+            self.actions_card,
+            width=260,
+            values=ACTION_LIST,
+            state="readonly",
+            command=self._on_action_type_change
+        )
+        self.action_type_dropdown.pack(pady=(0, 5), padx=10)
+
+        # Кнопки управления действиями
+        self.btn_apply_action = ctk.CTkButton(
+            self.actions_card,
+            text="✅ Назначить действие",
+            width=260,
+            height=32,
+            fg_color="#10b981",
+            hover_color="#059669",
+            command=self._apply_action
+        )
+        self.btn_apply_action.pack(pady=(5, 3), padx=10)
+
+        self.btn_clear_action = ctk.CTkButton(
+            self.actions_card,
+            text="❌ Убрать действие",
+            width=260,
+            height=32,
+            fg_color="#ef4444",
+            hover_color="#dc2626",
+            command=self._clear_action
+        )
+        self.btn_clear_action.pack(pady=(0, 5), padx=10)
+
+        self.lbl_action_status = ctk.CTkLabel(
+            self.actions_card,
+            text="",
+            font=ctk.CTkFont(size=11),
+            text_color="gray"
+        )
+        self.lbl_action_status.pack(pady=(0, 8))
+
         # Кнопка обучения
         self.btn_train = ctk.CTkButton(
             self.gestures_card,
@@ -439,11 +526,10 @@ class HandReaderApp(ctk.CTk):
         # Сохраняем сэмпл (только если рука обнаружена на кадре)
         success, msg = self.engine.save_gesture_sample(gesture_name)
         if success:
-            self._refresh_gestures_list()
-            stats = self.engine.get_dataset_stats()
-            count = stats.get(gesture_name, 0)
+            # Обновляем только счётчик без пересоздания виджетов
+            self._update_gesture_count(gesture_name)
             self.lbl_record_status.configure(
-                text=f"✅ {msg} (всего: {count})",
+                text=f"✅ {msg}",
                 text_color="#10b981"
             )
             # Через 2 секунды возвращаем нейтральный текст
@@ -461,12 +547,46 @@ class HandReaderApp(ctk.CTk):
             if not self.gesture_var.get() and self.engine.keypoint_labels:
                 self.gesture_var.set(self.engine.keypoint_labels[0])
 
+    def _update_action_gesture_dropdown(self):
+        """Обновляет выпадающий список жестов для привязки действий."""
+        if self.engine.keypoint_labels:
+            self.action_gesture_dropdown.configure(values=self.engine.keypoint_labels)
+            if not self.action_gesture_var.get() and self.engine.keypoint_labels:
+                self.action_gesture_var.set(self.engine.keypoint_labels[0])
+
     def _on_gesture_select(self, value):
         """Обработчик выбора жеста из списка."""
         self.gesture_var.set(value)
 
+    def _get_cached_stats(self) -> Dict[str, int]:
+        """Возвращает кэшированную статистику с обновлением."""
+        now = time.time()
+        if now - self._stats_cache_time > self._stats_cache_duration:
+            self._stats_cache = self.engine.get_dataset_stats()
+            self._stats_cache_time = now
+        return self._stats_cache
+
+    def _update_gesture_count(self, gesture_name: str):
+        """Обновляет только счётчик жеста без пересоздания виджетов."""
+        if gesture_name not in self.gesture_items:
+            return
+        
+        stats = self._get_cached_stats()
+        count = stats.get(gesture_name, 0)
+        
+        # Обновляем только текст
+        item = self.gesture_items[gesture_name]
+        current_text = item["label"].cget("text")
+        # Заменяем только число, сохраняя название жеста
+        new_text = re.sub(r'\d+ сэмп\.', f'{count} сэмп.', current_text)
+        item["label"].configure(text=new_text)
+
     def _refresh_gestures_list(self):
         """Обновляет список жестов с отображением количества сэмплов."""
+        self._full_refresh_gestures_list()
+
+    def _full_refresh_gestures_list(self):
+        """Полностью пересоздаёт список жестов (вызывается редко)."""
         # Очищаем старые элементы
         for widget in self.gestures_list_frame.winfo_children():
             widget.destroy()
@@ -485,7 +605,7 @@ class HandReaderApp(ctk.CTk):
         # Обновляем dropdown
         self._update_gesture_dropdown()
         
-        stats = self.engine.get_dataset_stats()
+        stats = self._get_cached_stats()
         
         for gesture_name in self.engine.keypoint_labels:
             count = stats.get(gesture_name, 0)
@@ -600,7 +720,7 @@ class HandReaderApp(ctk.CTk):
                 text=f"Готово! Точность: {acc:.1f}% | Сэмплов: {result.get('samples', 0)}",
                 text_color="#10b981"
             )
-            self._refresh_gestures_list()
+            self._full_refresh_gestures_list()
             self._update_gesture_dropdown()
 
     def _add_gesture(self):
@@ -613,7 +733,7 @@ class HandReaderApp(ctk.CTk):
         success, msg = self.engine.add_gesture_label(gesture_name)
         if success:
             self.new_gesture_entry.delete(0, "end")
-            self._refresh_gestures_list()
+            self._full_refresh_gestures_list()
             self._update_gesture_dropdown()
             self.lbl_gesture_status.configure(text=msg, text_color="#10b981")
             self.after(2000, lambda: self.lbl_gesture_status.configure(text="", text_color="gray"))
@@ -624,7 +744,7 @@ class HandReaderApp(ctk.CTk):
         """Удаляет один случайный сэмпл жеста."""
         success, msg = self.engine.delete_sample(gesture_name)
         if success:
-            self._refresh_gestures_list()
+            self._update_gesture_count(gesture_name)
             self._show_temp_status(msg, "#10b981")
         else:
             self._show_temp_status(msg, "#ef4444")
@@ -633,7 +753,7 @@ class HandReaderApp(ctk.CTk):
         """Удаляет все сэмплы жеста."""
         success, msg = self.engine.delete_all_samples(gesture_name)
         if success:
-            self._refresh_gestures_list()
+            self._update_gesture_count(gesture_name)
             self._show_temp_status(msg, "#10b981")
         else:
             self._show_temp_status(msg, "#ef4444")
@@ -657,8 +777,7 @@ class HandReaderApp(ctk.CTk):
         def confirm_delete():
             success, msg = self.engine.delete_gesture(gesture_name)
             if success:
-                self._refresh_gestures_list()
-                self._update_gesture_dropdown()
+                self._full_refresh_gestures_list()
                 self._show_temp_status(msg, "#10b981")
             else:
                 self._show_temp_status(msg, "#ef4444")
@@ -692,6 +811,69 @@ class HandReaderApp(ctk.CTk):
         self.lbl_gesture_status.configure(text=msg, text_color=color)
         self.after(2000, lambda: self.lbl_gesture_status.configure(text="", text_color="gray"))
 
+    # ================= ПРИВЯЗКА ЖЕСТОВ К ДЕЙСТВИЯМ =================
+    def _on_action_gesture_select(self, value):
+        """Обработчик выбора жеста для привязки действия."""
+        self.action_gesture_var.set(value)
+        # Загружаем текущее действие жеста
+        config = self.engine.get_gesture_action(value)
+        if config:
+            self.action_type_var.set(config.action_type.value)
+            # Обновляем dropdown
+            self.action_type_dropdown.set(config.action_type.value)
+        else:
+            # Если действия нет, устанавливаем первое действие в списке
+            if ACTION_LIST:
+                self.action_type_var.set(ACTION_LIST[0])
+                self.action_type_dropdown.set(ACTION_LIST[0])
+
+    def _on_action_type_change(self, value):
+        """Обработчик выбора типа действия."""
+        self.action_type_var.set(value)
+
+    def _apply_action(self):
+        """Применяет действие к жесту."""
+        gesture_name = self.action_gesture_var.get()
+        action_type_str = self.action_type_var.get()
+        
+        if not gesture_name:
+            self.lbl_action_status.configure(text="Выберите жест!", text_color="#ef4444")
+            return
+        
+        if not action_type_str:
+            self.lbl_action_status.configure(text="Выберите действие!", text_color="#ef4444")
+            return
+        
+        try:
+            action_type = ActionType(action_type_str)
+        except ValueError:
+            self.lbl_action_status.configure(text="Неизвестное действие!", text_color="#ef4444")
+            return
+        
+        success, msg = self.engine.set_gesture_action(gesture_name, action_type)
+        
+        if success:
+            self.lbl_action_status.configure(text=msg, text_color="#10b981")
+            self.after(2000, lambda: self.lbl_action_status.configure(text="", text_color="gray"))
+        else:
+            self.lbl_action_status.configure(text=msg, text_color="#ef4444")
+
+    def _clear_action(self):
+        """Убирает действие с жеста."""
+        gesture_name = self.action_gesture_var.get()
+        
+        if not gesture_name:
+            self.lbl_action_status.configure(text="Выберите жест!", text_color="#ef4444")
+            return
+        
+        success, msg = self.engine.clear_gesture_action(gesture_name)
+        if success:
+            self.action_type_var.set("")
+            self.lbl_action_status.configure(text=msg, text_color="#10b981")
+            self.after(2000, lambda: self.lbl_action_status.configure(text="", text_color="gray"))
+        else:
+            self.lbl_action_status.configure(text=msg, text_color="#ef4444")
+
     def _reset_model(self):
         """Сбрасывает модель и очищает датасет."""
         # Показываем диалог подтверждения
@@ -711,7 +893,7 @@ class HandReaderApp(ctk.CTk):
         def confirm_reset():
             success, msg = self.engine.reset_model()
             if success:
-                self._refresh_gestures_list()
+                self._full_refresh_gestures_list()
                 self._update_gesture_dropdown()
                 self.lbl_train_status.configure(text=msg, text_color="#10b981")
                 self.after(3000, lambda: self.lbl_train_status.configure(text="", text_color="gray"))
@@ -838,6 +1020,46 @@ class HandReaderApp(ctk.CTk):
                 self.is_lmb = False
                 self.is_rmb = False
 
+            # 4. Выполнение действий для левой руки (жесты)
+            left_hand = None
+            for hand in result.hands:
+                if hand.handedness == "Left":
+                    left_hand = hand
+                    break
+
+            # Останавливаем drag/mouse_move если жест больше не распознан
+            if left_hand is None:
+                if self.action_executor.is_drag_active():
+                    self.action_executor.stop_drag()
+                if self.action_executor.is_mouse_move_active():
+                    self.action_executor.disable_mouse_move()
+            
+            # Выполняем действия для распознанных жестов
+            if left_hand and left_hand.keypoint_label in self.engine.get_active_actions():
+                self.active_actions = self.engine.execute_gesture_actions(
+                    left_hand.keypoint_label,
+                    left_hand.confidence,
+                    right_hand.keypoint_label if right_hand else "None",
+                    right_hand.confidence if right_hand else 0.0,
+                    self.action_executor
+                )
+            else:
+                self.active_actions.clear()
+
+            # Отрисовка активных действий на видео
+            if self.active_actions:
+                for gesture_name, executed in self.active_actions.items():
+                    if executed:
+                        cv.putText(
+                            annotated,
+                            f"⚡ {gesture_name}",
+                            (20, 80),
+                            cv.FONT_HERSHEY_SIMPLEX,
+                            0.8,
+                            (0, 255, 0),
+                            2
+                        )
+
             # Расчет FPS
             curr_time = time.time()
             self.fps = int(1 / (curr_time - prev_time)) if curr_time != prev_time else 0
@@ -874,28 +1096,47 @@ class HandReaderApp(ctk.CTk):
             self.video_label.configure(image=ctk_img, text="")
             self.video_label.image = ctk_img
 
-        # 2. Обновление текста телеметрии
-        self.lbl_fps.configure(text=f"FPS: {self.fps}")
+        # 2. Обновление текста телеметрии (только при изменении)
+        new_fps_text = f"FPS: {self.fps}"
+        if self.lbl_fps.cget("text") != new_fps_text:
+            self.lbl_fps.configure(text=new_fps_text)
 
         if self.confidence > 0:
             pct = int(self.confidence * 100)
-            self.lbl_gesture.configure(text=f"Жест: {self.detected_gesture} ({pct}%)")
+            new_gesture_text = f"Жест: {self.detected_gesture} ({pct}%)"
         else:
-            self.lbl_gesture.configure(text=f"Жест: {self.detected_gesture}")
+            new_gesture_text = f"Жест: {self.detected_gesture}"
+        
+        if self.lbl_gesture.cget("text") != new_gesture_text:
+            self.lbl_gesture.configure(text=new_gesture_text)
 
-        # 3. Индикаторы ЛКМ и ПКМ
+        # 3. Индикаторы ЛКМ и ПКМ (только при изменении)
         if self.is_lmb:
-            self.badge_lmb.configure(fg_color="#ef4444", text="ЛКМ: АКТИВЕН")
+            current_lmb = self.badge_lmb.cget("text")
+            if current_lmb != "ЛКМ: АКТИВЕН":
+                self.badge_lmb.configure(fg_color="#ef4444", text="ЛКМ: АКТИВЕН")
         else:
-            self.badge_lmb.configure(fg_color="#374151", text="ЛКМ: ВЫКЛ")
+            current_lmb = self.badge_lmb.cget("text")
+            if current_lmb != "ЛКМ: ВЫКЛ":
+                self.badge_lmb.configure(fg_color="#374151", text="ЛКМ: ВЫКЛ")
 
         if self.is_rmb:
-            self.badge_rmb.configure(fg_color="#8b5cf6", text="ПКМ: АКТИВЕН")
+            current_rmb = self.badge_rmb.cget("text")
+            if current_rmb != "ПКМ: АКТИВЕН":
+                self.badge_rmb.configure(fg_color="#8b5cf6", text="ПКМ: АКТИВЕН")
         else:
-            self.badge_rmb.configure(fg_color="#374151", text="ПКМ: ВЫКЛ")
+            current_rmb = self.badge_rmb.cget("text")
+            if current_rmb != "ПКМ: ВЫКЛ":
+                self.badge_rmb.configure(fg_color="#374151", text="ПКМ: ВЫКЛ")
 
-        # Перезапуск таймера (~45 кадров в секунду для UI)
-        self.after(22, self._update_gui)
+        # 4. Индикатор активных действий
+        if self.active_actions:
+            active_list = [f"⚡{g}" for g, executed in self.active_actions.items() if executed]
+            if active_list:
+                self.lbl_gesture.configure(text=f"🎯 {', '.join(active_list)}", text_color="#10b981")
+
+        # Перезапуск таймера (~20 FPS для UI)
+        self.after(50, self._update_gui)
 
     def _on_close(self):
         self.is_running = False

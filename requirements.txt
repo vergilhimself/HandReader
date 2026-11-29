@@ -1,5 +1,6 @@
 pyautogui
 pynput
+keyboard
 pillow
 customtkinter
 scikit-learn

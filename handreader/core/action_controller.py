@@ -1,6 +1,9 @@
+"""Фильтр One Euro и контроллер управления мышью."""
+
 import math
 import time
-from typing import Tuple
+from typing import Tuple, Optional
+
 import numpy as np
 from pynput.mouse import Button, Controller as MouseController
 import pyautogui
@@ -13,6 +16,7 @@ class OneEuroFilter:
     """
     One Euro Filter, настроенный на минимальную задержку (без инерции).
     """
+
     def __init__(self, min_cutoff: float = 0.015, beta: float = 0.6, d_cutoff: float = 1.0):
         self.min_cutoff = min_cutoff
         self.beta = beta
@@ -49,6 +53,8 @@ class OneEuroFilter:
 
 
 class ActionController:
+    """Контроллер управления курсором и кликами мыши через жесты."""
+
     def __init__(
             self,
             box_margin_x: float = 0.18,          # Отступ рабочей зоны по бокам
@@ -84,6 +90,7 @@ class ActionController:
         self.last_click_time = 0.0
 
     def get_interaction_box(self, frame_w: int, frame_h: int) -> Tuple[int, int, int, int]:
+        """Вычисляет прямоугольник активной зоны в кадре."""
         x1 = int(frame_w * self.margin_x)
         y1 = int(frame_h * self.margin_y)
         x2 = int(frame_w * (1.0 - self.margin_x))
@@ -95,6 +102,7 @@ class ActionController:
         return math.hypot(pt1[0] - pt2[0], pt1[1] - pt2[1])
 
     def update(self, hand_result, frame_w: int, frame_h: int):
+        """Обновляет состояние курсора и кликов на основе жестов руки."""
         if not hand_result or not hand_result.landmarks:
             if self.is_left_pressed:
                 self.mouse.release(Button.left)
@@ -109,10 +117,10 @@ class ActionController:
 
         wrist = landmarks[0]
         thumb_tip = landmarks[4]
-        index_tip = landmarks[8]
         middle_base = landmarks[9]
         middle_tip = landmarks[12]
         ring_tip = landmarks[16]
+        index_tip = landmarks[8]
 
         # 1. Нормализация координат указательного пальца внутри рабочей зоны
         bx1, by1, bx2, by2 = self.get_interaction_box(frame_w, frame_h)
@@ -134,7 +142,6 @@ class ActionController:
         dist = math.hypot(dx, dy)
 
         if dist > self.deadzone:
-            # Мгновенная передача координат без вязкой интерполяции
             self.current_norm_x = filtered_norm_x
             self.current_norm_y = filtered_norm_y
 

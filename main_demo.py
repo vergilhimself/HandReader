@@ -1,7 +1,7 @@
 import cv2 as cv
 import time
-from gesture_engine import GestureEngine
-from action_controller import ActionController
+from handreader.core.gesture_engine import GestureEngine
+from handreader.core.action_controller import ActionController
 
 WINDOW_TITLE = "HandSight Dual-Click Mouse (1280x720)"
 

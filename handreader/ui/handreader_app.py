@@ -8,8 +8,10 @@ import numpy as np
 from PIL import Image
 import customtkinter as ctk
 
-from gesture_engine import GestureEngine, ACTION_LIST, ActionType, ActionExecutor
-from action_controller import ActionController
+from handreader.core.gesture_engine import GestureEngine
+from handreader.actions.action_types import ACTION_LIST, ActionType
+from handreader.actions.action_executor import ActionExecutor
+from handreader.core.action_controller import ActionController
 
 # Настройки оформления CustomTkinter
 ctk.set_appearance_mode("Dark")

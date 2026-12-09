@@ -3,7 +3,8 @@ import csv
 from collections import Counter
 from pathlib import Path
 import cv2 as cv
-from gesture_engine import GestureEngine
+from handreader.core.gesture_engine import GestureEngine
+from handreader.utils.landmark_utils import pre_process_landmarks
 
 # Задайте соответствие клавиш и названий ваших жестов
 GESTURE_NAMES = {
@@ -53,7 +54,7 @@ def main():
             landmarks = result.hands[0].landmarks
 
             # Получаем 42 нормализованных числа
-            pre_processed = GestureEngine._pre_process_landmarks(landmarks)
+            pre_processed = pre_process_landmarks(landmarks)
 
             # Сохраняем в CSV: [class_id, x0, y0, ..., x20, y20]
             with open(csv_path, "a", newline="", encoding="utf-8") as f:

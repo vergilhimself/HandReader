@@ -1,7 +1,10 @@
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 import os
 import csv
 from collections import Counter
-from pathlib import Path
 import cv2 as cv
 from handreader.core.gesture_engine import GestureEngine
 from handreader.utils.landmark_utils import pre_process_landmarks

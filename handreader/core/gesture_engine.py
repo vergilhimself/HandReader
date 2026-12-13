@@ -19,6 +19,7 @@ from handreader.actions.action_executor import ActionExecutor
 from handreader.actions.action_types import ActionType, ACTION_LIST, ACTION_DESCRIPTIONS, ActionConfig
 from handreader.utils.model_utils import load_tflite_model, load_labels, predict_tflite
 from handreader.utils.landmark_utils import calc_landmarks, calc_bounding_box, pre_process_landmarks
+from handreader.utils.paths import get_data_path
 
 
 class GestureEngine:
@@ -34,6 +35,13 @@ class GestureEngine:
             min_tracking_confidence: float = 0.4,
             enable_clahe: bool = True
     ):
+        # Resolve paths for both frozen exe and regular Python
+        landmarker_model_path = get_data_path(landmarker_model_path)
+        keypoint_model_path = get_data_path(keypoint_model_path)
+        keypoint_labels_path = get_data_path(keypoint_labels_path)
+        history_model_path = get_data_path(history_model_path) if history_model_path else None
+        history_labels_path = get_data_path(history_labels_path) if history_labels_path else None
+
         if not Path(landmarker_model_path).exists():
             raise FileNotFoundError(f"File {landmarker_model_path} not found!")
 
@@ -61,12 +69,12 @@ class GestureEngine:
         self.history_interpreter = load_tflite_model(history_model_path) if history_model_path else None
         self.history_labels = load_labels(history_labels_path) if history_labels_path else []
 
-        self.dataset_path = "models/keypoint_dataset.csv"
+        self.dataset_path = get_data_path("models/keypoint_dataset.csv")
         self.sample_buffer: List[Tuple[int, List[float]]] = []
         self.dataset_samples: Dict[str, int] = defaultdict(int)
         self._load_dataset_stats()
 
-        self.action_config_path = "models/gesture_actions.json"
+        self.action_config_path = get_data_path("models/gesture_actions.json")
         self.gesture_actions: Dict[str, ActionConfig] = {}
         self._load_actions()
         self._last_action_time: Dict[str, float] = {}
@@ -144,7 +152,7 @@ class GestureEngine:
 
         self.keypoint_labels.append(gesture_name)
 
-        with open("models/keypoint_classifier_label.csv", "w", newline="", encoding="utf-8") as f:
+        with open(get_data_path("models/keypoint_classifier_label.csv"), "w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
             for label in self.keypoint_labels:
                 writer.writerow([label])
@@ -155,14 +163,14 @@ class GestureEngine:
         if Path(self.dataset_path).exists():
             Path(self.dataset_path).unlink()
 
-        model_path = "models/keypoint_classifier.tflite"
+        model_path = get_data_path("models/keypoint_classifier.tflite")
         if Path(model_path).exists():
             Path(model_path).unlink()
 
         default_labels = ["Open Palm", "Fist", "Peace", "Thumbs Up", "Pointing"]
         self.keypoint_labels = default_labels.copy()
 
-        with open("models/keypoint_classifier_label.csv", "w", newline="", encoding="utf-8") as f:
+        with open(get_data_path("models/keypoint_classifier_label.csv"), "w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
             for label in default_labels:
                 writer.writerow([label])
@@ -265,7 +273,7 @@ class GestureEngine:
                     writer = csv.writer(f)
                     writer.writerow(row)
 
-        with open("models/keypoint_classifier_label.csv", "w", newline="", encoding="utf-8") as f:
+        with open(get_data_path("models/keypoint_classifier_label.csv"), "w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
             for label in self.keypoint_labels:
                 writer.writerow([label])
@@ -389,8 +397,8 @@ class GestureEngine:
 
         test_loss, test_acc = model.evaluate(X_test, y_test, verbose=0)
 
-        model_save_path = "models/keypoint_classifier.tflite"
-        labels_save_path = "models/keypoint_classifier_label.csv"
+        model_save_path = get_data_path("models/keypoint_classifier.tflite")
+        labels_save_path = get_data_path("models/keypoint_classifier_label.csv")
 
         with open(labels_save_path, "w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)

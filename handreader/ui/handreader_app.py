@@ -1,5 +1,6 @@
 import math
 import re
+import sys
 import threading
 import time
 from typing import Optional, Dict
@@ -7,6 +8,9 @@ import cv2 as cv
 import numpy as np
 from PIL import Image
 import customtkinter as ctk
+
+# Add project root to sys.path for direct script execution
+sys.path.insert(0, str(__import__('pathlib').Path(__file__).resolve().parents[2]))
 
 from handreader.core.gesture_engine import GestureEngine
 from handreader.actions.action_types import ACTION_LIST, ActionType
@@ -45,6 +49,7 @@ class HandReaderApp(ctk.CTk):
         self.is_running = True
         self.camera_paused = False
         self.mouse_enabled = False
+        self.commands_enabled = False
         self.show_screen_box = True
         self.show_skeleton = True
         self.show_probabilities = True
@@ -168,6 +173,15 @@ class HandReaderApp(ctk.CTk):
             command=self._toggle_mouse_control
         )
         self.switch_mouse.pack(fill="x", pady=(0, 15))
+
+        self.switch_left_mouse = ctk.CTkSwitch(
+            self.right_frame,
+            text="Команды (ЛК)",
+            font=ctk.CTkFont(size=15, weight="bold"),
+            progress_color="#8b5cf6",
+            command=self._toggle_left_mouse_control
+        )
+        self.switch_left_mouse.pack(fill="x", pady=(0, 15))
 
         # 2. Карточка статуса и индикаторов
         lbl_sec_status = ctk.CTkLabel(
@@ -500,7 +514,7 @@ class HandReaderApp(ctk.CTk):
         # Подсказка
         lbl_hint = ctk.CTkLabel(
             self.right_frame,
-            text="💡 Левая рука — жесты (ПРОБЕЛ для записи)\n• Правая рука — управление мышью\n• Указательный — прицел\n• Средний + Большой — ЛКМ\n• Безымянный + Большой — ПКМ",
+            text="💡 Правая рука — управление мышью (ПРОБЕЛ для записи)\n• Левая рука — команды через жесты\n• Указательный — прицел\n• Средний + Большой — ЛКМ\n• Безымянный + Большой — ПКМ",
             font=ctk.CTkFont(size=12),
             text_color="gray",
             justify="left"
@@ -938,6 +952,9 @@ class HandReaderApp(ctk.CTk):
                 self.action_ctrl.mouse.release(self.action_ctrl.mouse.Button.right)
                 self.action_ctrl.is_right_pressed = False
 
+    def _toggle_left_mouse_control(self):
+        self.commands_enabled = self.switch_left_mouse.get() == 1
+
     def _toggle_camera_pause(self):
         self.camera_paused = not self.camera_paused
         self.btn_pause.configure(text="▶ Возобновить" if self.camera_paused else "⏸ Пауза камеры")
@@ -995,7 +1012,7 @@ class HandReaderApp(ctk.CTk):
                 box_color = (16, 185, 129) if self.mouse_enabled else (80, 80, 80)
                 cv.rectangle(annotated, (bx1, by1), (bx2, by2), box_color, 2)
 
-            # 3. Обновление контроллера мыши (только правая рука)
+            # 3. Обновление контроллера мыши (правая рука)
             right_hand = None
             for hand in result.hands:
                 if hand.handedness == "Right":
@@ -1022,22 +1039,27 @@ class HandReaderApp(ctk.CTk):
                 self.is_lmb = False
                 self.is_rmb = False
 
-            # 4. Выполнение действий для левой руки (жесты)
+            # 4. Обновление контроллера мыши (левая рука)
             left_hand = None
             for hand in result.hands:
                 if hand.handedness == "Left":
                     left_hand = hand
                     break
 
-            # Останавливаем drag/mouse_move если жест больше не распознан
+            if left_hand:
+                # Отрисовка прицела указательного пальца левой руки
+                idx_pt_left = left_hand.landmarks[8]
+                cv.circle(annotated, idx_pt_left, 7, (139, 92, 246), -1)
+                cv.circle(annotated, idx_pt_left, 12, (192, 132, 252), 2)
+
+            # 5. Выполнение команд для левой руки
             if left_hand is None:
                 if self.action_executor.is_drag_active():
                     self.action_executor.stop_drag()
                 if self.action_executor.is_mouse_move_active():
                     self.action_executor.disable_mouse_move()
             
-            # Выполняем действия для распознанных жестов
-            if left_hand and left_hand.keypoint_label in self.engine.get_active_actions():
+            if self.commands_enabled and left_hand and left_hand.keypoint_label in self.engine.get_active_actions():
                 self.active_actions = self.engine.execute_gesture_actions(
                     left_hand.keypoint_label,
                     left_hand.confidence,

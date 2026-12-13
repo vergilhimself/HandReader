@@ -1,11 +1,16 @@
-pyautogui
-pynput
-keyboard
-pillow
-customtkinter
-scikit-learn
-tflite-runtime
+# === Основные зависимости ===
 opencv-python>=4.8.0
 mediapipe>=0.10.0
 numpy>=1.24.0
+customtkinter
+Pillow
+scikit-learn
+tflite-runtime
+
+# === Управление вводом ===
+pyautogui
+pynput
+keyboard
+
+# === Машинное обучение (опционально, для обучения модели) ===
 tensorflow>=2.15.0

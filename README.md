@@ -1,174 +1,280 @@
-# 🖐️ HandReader (HandSight v2)
+# HandReader — Управление компьютером жестами рук
 
-Высокопроизводительная модульная система распознавания жестов рук и бесконтактного управления компьютером в реальном времени. Построена на базе современного **MediaPipe Tasks Vision API** и легковесных моделей **TensorFlow Lite (MLP)**.
+Распознавание жестов в реальном времени с использованием компьютерного зрения и нейросетей. Управление курсором мыши и клавиатурой через жесты обеих рук.
 
-Система позволяет управлять курсором мыши указательным пальцем, выполнять клики смыканием пальцев без смещения прицела, распознавать статические жесты, а также обучать собственные модели.
+## Возможности
 
----
-
-## 🚀 Особенности
-
-- **Управление ПК без инерции**:
-  - Указательный палец — наведение курсора.
-  - Большой + Средний пальцы — **ЛКМ** (клик, двойной клик, Drag-and-Drop).
-  - Большой + Безымянный пальцы — **ПКМ** (контекстное меню).
-  - Алгоритм **One Euro Filter** + мягкая мертвая зона: нулевая задержка при движении и полное отсутствие дрожания в покое.
-- **Современный пайплайн MediaPipe**: использует актуальный `HandLandmarker` в режиме потокового видео (`RunningMode.VIDEO`).
-- **Инвариантный препроцессинг**: координаты 21 ключевой точки нормализуются относительно запястья и масштабируются по максимальному размаху.
-- **Устойчивость к освещению**: встроенная предобработка через **CLAHE** в цветовом пространстве LAB.
-- **Полный цикл MLOps**:
-  - `collect_data.py` — интерактивный сборщик датасета по горячим клавишам `0`–`9`.
-  - `train_model.py` — обучение компактной MLP-сети на Keras за ~5 секунд с автоматическим квантованием/экспортом в `.tflite`.
-  - `main_demo.py` — запуск с визуализацией прицела, линий смыкания пальцев, рамки экрана и FPS в разрешении 1280×720.
+- **Правая рука** — распознавание жестов (5+ классов)
+- **Левая рука** — управление мышью (наведение, ЛКМ, ПКМ)
+- **Двойное управление** — обе руки одновременно
+- **GUI интерфейс** на CustomTkinter
+- **Обучение собственных жестов** — собирай датасет прямо в приложении
 
 ---
 
-## 📂 Структура проекта
+## 🖥 Требования к окружению
 
-```text
-HandReader/
-├── models/
-│   ├── hand_landmarker.task             # Базовая модель лендмарков MediaPipe
-│   ├── keypoint_classifier.tflite       # Обученная модель классификации жестов
-│   ├── keypoint_classifier_label.csv    # Список названий классов жестов
-│   └── keypoint_dataset.csv             # Сохраненный датасет (генерируется)
-├── action_controller.py                 # Контроллер мыши, фильтрация координат и жесты кликов
-├── collect_data.py                      # Скрипт записи обучающих примеров
-├── train_model.py                       # Обучение и экспорт модели в TFLite
-├── gesture_engine.py                    # Изолированное ядро инференса и отрисовки
-├── main_demo.py                         # Главный скрипт демонстрации и управления
-└── requirements.txt                     # Зависимости проекта
-```
+| Компонент | Минимальная версия | Примечание |
+|-----------|-------------------|------------|
+| Python | 3.10+ | 3.12 рекомендуется |
+| ОС | Windows 10/11 | Linux/macOS — для разработки |
+| Webcam | 1280×720@30fps | Любая USB-веб-камера |
+| CPU | Intel i5 / AMD Ryzen 5 | TensorFlow работает на CPU |
+| RAM | 4 ГБ+ | 8 ГБ рекомендуется |
+| GPU | Не требуется | Опционально: CUDA для ускорения |
+
+### Совместимость
+
+- ✅ Windows 10/11 (полная поддержка)
+- ⚠️ Linux — работает, но сборка EXE не поддерживается
+- ❌ macOS — не тестировалось
 
 ---
 
-## 🛠️ Установка и настройка
+## 📦 Установка и настройка
 
-### 1. Клонирование репозитория
+### Шаг 1: Клонирование
 
 ```bash
-git clone https://github.com/vergilhimself/HandReader.git
+git clone <repository-url>
 cd HandReader
 ```
 
-### 2. Создание и активация виртуального окружения
+### Шаг 2: Виртуальное окружение (рекомендуется)
 
 ```bash
-# Linux / macOS
-python3 -m venv .venv
-source .venv/bin/activate
+# Создание окружения
+python -m venv venv
 
-# Windows
-python -m venv .venv
-.venv\Scripts\activate
+# Активация (Windows)
+venv\Scripts\activate
+
+# Активация (Linux/macOS)
+source venv/bin/activate
 ```
 
-### 3. Установка зависимостей
+### Шаг 3: Установка зависимостей
 
 ```bash
 pip install -r requirements.txt
 ```
 
-### 4. Скачивание базовой модели MediaPipe
+### Шаг 4: Проверка установки
 
-Для работы трекера рук необходим файл модели `hand_landmarker.task`. Скачайте его и поместите в папку `models/`:
-
-- **Прямая ссылка:** [Google MediaPipe Hand Landmarker Model](https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task)
-
-**Linux / macOS (через curl):**
 ```bash
-mkdir -p models
-curl -o models/hand_landmarker.task https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
+# Проверка OpenCV
+python -c "import cv2; print(cv2.__version__)"
+
+# Проверка Mediapipe
+python -c "import mediapipe; print(mediapipe.__version__)"
+
+# Проверка CustomTkinter
+python -c "import customtkinter; print('OK')"
 ```
 
-**Windows (PowerShell):**
-```powershell
-New-Item -ItemType Directory -Force -Path models
-Invoke-WebRequest -Uri "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task" -OutFile "models/hand_landmarker.task"
-```
+### Шаг 5: Проверка камеры
+
+При первом запуске убедись, что камера доступна и не заблокирована другим приложением.
 
 ---
 
-## 🎮 Использование
+## 🚀 Запуск
 
-### 1. Управление мышью и демонстрация
+### GUI приложение
 
-Запустите главный скрипт:
+```bash
+python handreader/ui/handreader_app.py
+```
+
+### CLI демо-режим (без интерфейса)
 
 ```bash
 python main_demo.py
 ```
 
-- **Управление курсором**: перемещайте указательный палец внутри зеленой рамки (Active Screen Area).
-- **ЛКМ**: сомкните подушечки большого и среднего пальцев.
-- **ПКМ**: сомкните подушечки большого и безымянного пальцев.
-- **Клавиша `m`**: включить / выключить управление мышью.
-- **Клавиша `q`**: выход из приложения.
+### Сбор датасета
 
----
+```bash
+python collect_data.py
+```
 
-### 2. Сбор собственного датасета жестов
-
-1. Откройте `collect_data.py` и задайте нужные названия жестов:
-   ```python
-   GESTURE_NAMES = {
-       0: "Open Palm",
-       1: "Fist",
-       2: "Peace",
-       3: "Thumbs Up",
-       4: "Pointing"
-   }
-   ```
-2. Запустите сборщик:
-   ```bash
-   python collect_data.py
-   ```
-3. Покажите жест перед камерой и **зажмите соответствующую цифру (`0`–`9`)** на клавиатуре. Набирайте ~150–300 сэмплов на каждый жест под разными углами.
-4. Нажмите `q` для сохранения данных в `models/keypoint_dataset.csv`.
-
----
-
-### 3. Обучение классификатора
-
-После записи обновите список `LABELS` в файле `train_model.py` и запустите обучение:
+### Обучение модели
 
 ```bash
 python train_model.py
 ```
 
-Скрипт автоматически обучит нейросеть, создаст файл меток `keypoint_classifier_label.csv` и экспортирует готовую модель в `models/keypoint_classifier.tflite`.
+### Сборка EXE
 
----
-
-## 🧠 Архитектура пайплайна
-
-```text
-[ Веб-камера (1280x720) ] 
-            │
-            ▼
-[ Предобработка: CLAHE (выравнивание освещения) ]
-            │
-            ▼
-[ MediaPipe Tasks: HandLandmarker ] ──► 21 ключевая точка руки
-            │
-            ├──► [ Указательный палец ] ──► One Euro Filter ──► Курсор мыши
-            ├──► [ Большой + Средний ]  ──► Порог смыкания  ──► ЛКМ (Click/Drag)
-            ├──► [ Большой + Безымянный]──► Порог смыкания  ──► ПКМ
-            │
-            ▼
-[ Нормализация лендмарков ] ──► TFLite MLP-классификатор ──► Название жеста
+```bash
+pip install pyinstaller
+pyinstaller --clean --noconfirm HandReader.spec
 ```
 
+Готовый файл: `dist/HandReader.exe`
+
 ---
 
-## 📋 Требования к окружению
+## 📖 Использование
 
-- **Python**: `3.10` – `3.12`
-- **Камера**: любая веб-камера с поддержкой 720p/1080p.
-- Зависимости: `mediapipe`, `opencv-python`, `tensorflow`, `pynput`, `pyautogui`, `scikit-learn`, `numpy`.
+### Интерфейс приложения
+
+Приложение разделено на две панели:
+
+**Левая панель — видеопоток**
+- Отображение камеры в реальном времени
+- Скелет рук (landmarks)
+- Прицел указательного пальца (розовый — правая, фиолетовый — левая)
+- FPS и статус распознавания
+
+**Правая панель — управление**
+- Переключатель «Управление мышью (ПК)» — правая рука управляет курсором
+- Переключатель «Команды (ЛК)» — левая рука выполняет жесты-команды
+- Список жестов с кнопками управления сэмплами
+- Настройка привязки жестов к действиям
+- Кнопка обучения модели
+
+### Управление мышью (правая рука)
+
+| Комбинация пальцев | Действие |
+|-------------------|----------|
+| Указательный палец | Наведение курсора |
+| Большой + Средний | Левый клик (ЛКМ) |
+| Большой + Безымянный | Правый клик (ПКМ) |
+
+### Жесты-команды (левая рука)
+
+Каждому жесту можно привязать действие:
+
+| Действие | Описание |
+|----------|----------|
+| Left Click | Левый клик мыши |
+| Right Click | Правый клик мыши |
+| Double Click | Двойной клик |
+| Drag | Перетаскивание (удерживать жест) |
+| Scroll Up/Down | Прокрутка вверх/вниз |
+| Key Up/Down/Left/Right | Стрелки |
+| Home/End | В начало/конец строки |
+| Ctrl+Z/C/V | Отменить/Копировать/Вставить |
+| Alt+Tab | Переключение окон |
+| Win+D | Показать рабочий стол |
+| Print Screen | Скриншот |
+
+### Сбор собственных жестов
+
+1. Открой приложение
+2. В разделе «Жесты» добавь новый жест кнопкой `+`
+3. Включи режим записи (ПРОБЕЛ в GUI или `collect_data.py`)
+4. Покажи жест камере, удерживая цифру клавиатуры (0-9)
+5. Собери минимум 50 сэмплов на каждый жест
+6. Нажми «🧠 Обучить модель»
+
+---
+
+## 🏗 Архитектура проекта
+
+```
+HandReader/
+├── main_demo.py                    # CLI демо-режим
+├── collect_data.py                 # Сбор датасета
+├── train_model.py                  # Обучение модели (CLI)
+├── HandReader.spec                 # Конфиг PyInstaller
+├── requirements.txt                # Зависимости
+├── README.md                       # Документация
+│
+├── handreader/                     # Основной пакет
+│   ├── __init__.py
+│   │
+│   ├── core/                       # Ядро системы
+│   │   ├── __init__.py
+│   │   ├── gesture_engine.py       # GestureEngine — распознавание жестов
+│   │   └── action_controller.py    # ActionController + OneEuroFilter — мышь
+│   │
+│   ├── actions/                    # Действия и жесты
+│   │   ├── __init__.py
+│   │   ├── action_types.py         # ActionType, ActionConfig, константы
+│   │   ├── data_models.py          # HandDetectionResult, FrameResult
+│   │   └── action_executor.py      # ActionExecutor — выполнение команд
+│   │
+│   ├── ui/                         # Графический интерфейс
+│   │   ├── __init__.py
+│   │   └── handreader_app.py       # HandReaderApp — CustomTkinter GUI
+│   │
+│   └── utils/                      # Утилиты
+│       ├── __init__.py
+│       ├── paths.py                # Определение путей (exe vs Python)
+│       ├── model_utils.py          # Загрузка tflite, CSV, лейблов
+│       └── landmark_utils.py       # Преобразование landmark-координат
+│
+└── models/                         # Модели и данные
+    ├── hand_landmarker.task        # Mediapipe детектор рук
+    ├── keypoint_classifier.tflite  # Классификатор жестов
+    ├── keypoint_classifier_label.csv
+    ├── keypoint_dataset.csv        # Датасет сэмплов
+    ├── gesture_actions.json        # Привязки жестов к действиям
+    └── point_history_classifier.*  # (опционально) история позиций
+```
+
+### Потоки обработки
+
+```
+Камера → Mediapipe HandLandmarker → landmarks
+                                      ├── GestureEngine → распознавание жестов (правая рука)
+                                      └── ActionController → управление мышью (левая рука)
+                                               ├── OneEuroFilter (сглаживание)
+                                               └── ActionExecutor (клики, клавиши)
+```
+
+### Ключевые компоненты
+
+**GestureEngine** — главный модуль распознавания:
+- Mediapipe HandLandmarker для детекции 21 точки руки
+- TFLite классификатор для определения жеста
+- CLAHE для улучшения контраста кадра
+- Buffer для сбора сэмплов обучения
+
+**ActionController** — контроллер мыши:
+- OneEuroFilter для фильтрации координат (мгновенная реакция без инерции)
+- Mapping координат кадра → экран
+- Детекция кликов по смыканию пальцев
+- Deadzone для предотвращения дрожания
+
+**ActionExecutor** — исполнитель команд:
+- pyautogui для кликов и скролла
+- keyboard для нажатий клавиш и комбо
+- Поддержка drag, scroll, hotkeys
+
+---
+
+## 🛠 Разработка
+
+### Добавление нового жеста
+
+1. Собери сэмплы в `models/keypoint_dataset.csv`
+2. Добавь лейбл в `models/keypoint_classifier_label.csv`
+3. Переобучи модель: `python train_model.py`
+
+### Добавление нового действия
+
+1. Добавь `ActionType` в `handreader/actions/action_types.py`
+2. Реализуй метод в `handreader/actions/action_executor.py`
+3. Добавь описание в `ACTION_DESCRIPTIONS`
+
+### Тестирование
+
+```bash
+# Проверка импортов
+python -c "from handreader.core.gesture_engine import GestureEngine; print('OK')"
+
+# Проверка GUI
+python handreader/ui/handreader_app.py
+
+# Проверка сбора данных
+python collect_data.py
+```
 
 ---
 
 ## 📄 Лицензия
 
-Проект распространяется под лицензией [MIT](LICENSE).
+MIT

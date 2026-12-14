@@ -729,7 +729,12 @@ class HandReaderApp(ctk.CTk):
         self.btn_train.configure(state="normal", text="🧠 Обучить модель")
         
         if "error" in result:
-            self.lbl_train_status.configure(text=f"Ошибка: {result['error']}", text_color="#ef4444")
+            error_msg = result["error"]
+            # Показываем полную ошибку для отладки
+            self.lbl_train_status.configure(
+                text=f"Ошибка: {error_msg}", 
+                text_color="#ef4444"
+            )
         else:
             acc = result.get("accuracy", 0) * 100
             self.lbl_train_status.configure(
@@ -738,6 +743,7 @@ class HandReaderApp(ctk.CTk):
             )
             self._full_refresh_gestures_list()
             self._update_gesture_dropdown()
+            self._update_action_gesture_dropdown()
 
     def _add_gesture(self):
         """Добавляет новый жест в список."""
@@ -751,6 +757,7 @@ class HandReaderApp(ctk.CTk):
             self.new_gesture_entry.delete(0, "end")
             self._full_refresh_gestures_list()
             self._update_gesture_dropdown()
+            self._update_action_gesture_dropdown()
             self.lbl_gesture_status.configure(text=msg, text_color="#10b981")
             self.after(2000, lambda: self.lbl_gesture_status.configure(text="", text_color="gray"))
         else:

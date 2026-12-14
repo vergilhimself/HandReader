@@ -354,72 +354,93 @@ class GestureEngine:
         try:
             import tensorflow as tf
         except ImportError:
-            return {"error": "TensorFlow not installed"}
+            return {"error": "TensorFlow не установлен. Установите: pip install tensorflow"}
 
-        raw_data = self.load_dataset()
+        # В EXE без консоли stdout=None, но TensorFlow пытается писать в него
+        import sys
+        if getattr(sys, 'frozen', False) and sys.stdout is None:
+            import io
+            sys.stdout = io.StringIO()
+
+        try:
+            raw_data = self.load_dataset()
+        except Exception as e:
+            return {"error": f"Ошибка загрузки датасета: {str(e)}"}
+
         if raw_data is None or len(raw_data) == 0:
-            return {"error": "Dataset is empty. Collect gesture examples first."}
+            return {"error": "Датасет пуст. Собери примеры жестов (минимум 50)."}
 
-        y = raw_data[:, 0].astype(int)
-        X = raw_data[:, 1:]
+        try:
+            y = raw_data[:, 0].astype(int)
+            X = raw_data[:, 1:]
 
-        num_classes = len(labels)
+            num_classes = len(labels)
 
-        if len(np.unique(y)) != num_classes:
-            return {"error": f"Found {len(np.unique(y))} classes in dataset, expected {num_classes}."}
+            if len(np.unique(y)) != num_classes:
+                return {"error": f"В датасете {len(np.unique(y))} классов, а в списке жестов {num_classes}. Совпади списки!"}
 
-        from sklearn.model_selection import train_test_split
-        X_train, X_test, y_train, y_test = train_test_split(
-            X, y, test_size=0.2, random_state=42, shuffle=True
-        )
+            from sklearn.model_selection import train_test_split
+            X_train, X_test, y_train, y_test = train_test_split(
+                X, y, test_size=0.2, random_state=42, shuffle=True
+            )
 
-        model = tf.keras.models.Sequential([
-            tf.keras.layers.Input(shape=(42,)),
-            tf.keras.layers.Dense(64, activation="relu"),
-            tf.keras.layers.Dropout(0.2),
-            tf.keras.layers.Dense(32, activation="relu"),
-            tf.keras.layers.Dense(num_classes, activation="softmax")
-        ])
+            model = tf.keras.models.Sequential([
+                tf.keras.layers.Input(shape=(42,)),
+                tf.keras.layers.Dense(64, activation="relu"),
+                tf.keras.layers.Dropout(0.2),
+                tf.keras.layers.Dense(32, activation="relu"),
+                tf.keras.layers.Dense(num_classes, activation="softmax")
+            ])
 
-        model.compile(
-            optimizer="adam",
-            loss="sparse_categorical_crossentropy",
-            metrics=["accuracy"]
-        )
+            model.compile(
+                optimizer="adam",
+                loss="sparse_categorical_crossentropy",
+                metrics=["accuracy"]
+            )
 
-        history = model.fit(
-            X_train, y_train,
-            epochs=epochs,
-            batch_size=32,
-            validation_data=(X_test, y_test),
-            verbose=1 if verbose else 0
-        )
+            # В EXE без консоли verbose=0, иначе TensorFlow падает
+            actual_verbose = 0 if getattr(sys, 'frozen', False) else (1 if verbose else 0)
 
-        test_loss, test_acc = model.evaluate(X_test, y_test, verbose=0)
+            history = model.fit(
+                X_train, y_train,
+                epochs=epochs,
+                batch_size=32,
+                validation_data=(X_test, y_test),
+                verbose=actual_verbose
+            )
 
-        model_save_path = get_data_path("models/keypoint_classifier.tflite")
-        labels_save_path = get_data_path("models/keypoint_classifier_label.csv")
+            test_loss, test_acc = model.evaluate(X_test, y_test, verbose=0)
 
-        with open(labels_save_path, "w", newline="", encoding="utf-8") as f:
-            writer = csv.writer(f)
-            for label in labels:
-                writer.writerow([label])
+            model_save_path = get_data_path("models/keypoint_classifier.tflite")
+            labels_save_path = get_data_path("models/keypoint_classifier_label.csv")
 
-        converter = tf.lite.TFLiteConverter.from_keras_model(model)
-        tflite_model = converter.convert()
+            with open(labels_save_path, "w", newline="", encoding="utf-8") as f:
+                writer = csv.writer(f)
+                for label in labels:
+                    writer.writerow([label])
 
-        with open(model_save_path, "wb") as f:
-            f.write(tflite_model)
+            try:
+                converter = tf.lite.TFLiteConverter.from_keras_model(model)
+                tflite_model = converter.convert()
 
-        self.keypoint_interpreter = load_tflite_model(model_save_path)
-        self.keypoint_labels = load_labels(labels_save_path)
+                with open(model_save_path, "wb") as f:
+                    f.write(tflite_model)
 
-        return {
-            "accuracy": float(test_acc),
-            "loss": float(test_loss),
-            "samples": len(X),
-            "model_path": model_save_path
-        }
+                self.keypoint_interpreter = load_tflite_model(model_save_path)
+                self.keypoint_labels = load_labels(labels_save_path)
+            except Exception as conv_error:
+                return {"error": f"Ошибка конвертации модели: {str(conv_error)}"}
+
+            return {
+                "accuracy": float(test_acc),
+                "loss": float(test_loss),
+                "samples": len(X),
+                "model_path": model_save_path
+            }
+        except Exception as e:
+            import traceback
+            error_details = traceback.format_exc()
+            return {"error": f"Ошибка обучения: {str(e)}\n{error_details}"}
 
     def execute_gesture_actions(
         self,
